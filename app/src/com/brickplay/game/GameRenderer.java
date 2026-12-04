@@ -57,15 +57,16 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             "}\n";
     private static final String WORLD_FS =
             "precision mediump float;\n" +
-            "uniform sampler2D u_tex; uniform vec3 u_fogColor; uniform vec3 u_sun; uniform float u_shine;\n" +
+            "uniform sampler2D u_tex; uniform vec3 u_fogColor; uniform vec3 u_sun; uniform float u_shine; uniform float u_shadowK;\n" +
             "varying vec4 v_col; varying vec2 v_uv; varying float v_fog; varying vec3 v_n; varying vec3 v_view; varying float v_lit;\n" +
             "void main() {\n" +
             "  vec3 c = texture2D(u_tex, v_uv).rgb * 1.25 * v_col.rgb;\n" +
             "  vec3 h = normalize(normalize(v_view) + u_sun);\n" +
             "  float s = max(dot(normalize(v_n), h), 0.0);\n" +
-            "  s *= s; s *= s; s *= s; s *= s; s *= s;\n" + // ^32
-            "  c += vec3(0.42 * s * v_lit * u_shine);\n" +
-            "  gl_FragColor = vec4(mix(c, u_fogColor, v_fog), v_col.a);\n" +
+            "  s *= s; s *= s; s *= s; s *= s; s *= s; s *= s;\n" + // ^64: a small highlight, not a glare
+            "  c += vec3(0.16 * s * v_lit * u_shine);\n" +
+            "  float a = u_shadowK < 0.0 ? v_col.a : 1.0 - u_shadowK * v_lit * (1.0 - v_fog);\n" +
+            "  gl_FragColor = vec4(mix(c, u_fogColor, v_fog), a);\n" +
             "}\n";
     private static final String SKY_VS =
             "uniform mat4 u_vp; attribute vec3 a_pos; varying float v_h;\n" +
@@ -85,6 +86,8 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
     private ShadowVolumes shadows;
     private final DynamicShadows dynShadows = new DynamicShadows();
     private final boolean shadowsWanted;
+    /** Framebuffer alpha holds each pixel's sunlight, so shadows only take away sunlight. */
+    private boolean alphaShadows;
     private boolean stencilOk;
     private Shader volShader, quadShader;
     private int vVp, vColor, qColor, quadVbo;
@@ -99,7 +102,7 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
     private final Frustum frustum = new Frustum();
 
     private Shader worldShader, skyShader;
-    private int uVp, uModel, uSun, uEye, uTint, uUnlit, uFog, uFogColor, uAmb, uDay, uTex, uShine, uSunF;
+    private int uVp, uModel, uSun, uEye, uTint, uUnlit, uFog, uFogColor, uAmb, uDay, uTex, uShine, uSunF, uShadowK;
     private int sVp, sTop, sHorizon;
     private int cubeVbo, headVbo, headVerts, skyVbo, skyVerts;
 
@@ -147,6 +150,7 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         uEye = worldShader.u("u_eye"); uTint = worldShader.u("u_tint"); uUnlit = worldShader.u("u_unlit");
         uFog = worldShader.u("u_fog"); uFogColor = worldShader.u("u_fogColor"); uAmb = worldShader.u("u_amb");
         uDay = worldShader.u("u_day"); uTex = worldShader.u("u_tex"); uShine = worldShader.u("u_shine");
+        uShadowK = worldShader.u("u_shadowK");
         skyShader = new Shader(SKY_VS, SKY_FS, "a_pos");
         sVp = skyShader.u("u_vp"); sTop = skyShader.u("u_top"); sHorizon = skyShader.u("u_horizon");
         textures.create();
@@ -157,6 +161,9 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         int[] st = new int[1];
         GLES20.glGetIntegerv(GLES20.GL_STENCIL_BITS, st, 0);
         stencilOk = shadowsWanted && st[0] >= 8;
+        int[] ab = new int[1];
+        GLES20.glGetIntegerv(GLES20.GL_ALPHA_BITS, ab, 0);
+        alphaShadows = ab[0] >= 8;
         if (stencilOk) {
             if (!shadows.hasCpuCopies()) shadows = ShadowVolumes.build(world.parts, sun);
             shadows.upload();
@@ -244,7 +251,14 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             if (engine.collisionDirty) { engine.collisionDirty = false; col.rebuildDynamic(); }
         }
         if (camDist < 1.0f && !player.dead) player.yaw = camYaw;
+        // jump pose: only once really airborne (not on every little step or bump), eased in and out
+        boolean airNow = !player.grounded && !player.dead && !player.climbing;
+        airTime = airNow ? airTime + dt : 0;
+        float target = airNow && (airTime > 0.15f || player.vy > 4f) ? 1f : 0f;
+        airBlend += (target - airBlend) * Math.min(1f, dt * (target > airBlend ? 12f : 16f));
     }
+
+    private float airTime, airBlend;
 
     /** Tap on the 3D view: find the part under the finger for click detectors. */
     private void click(float sx, float sy) {
@@ -343,6 +357,7 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniform3f(uAmb, a + 0.25f * world.ambientR, a + 0.25f * world.ambientG, a + 0.25f * world.ambientB);
         GLES20.glUniform1f(uDay, 0.55f + 0.45f * world.daylight);
         GLES20.glUniform1i(uTex, 0);
+        GLES20.glUniform1f(uShadowK, alphaShadows && stencilOk ? SHADOW_K * world.daylight : -1f);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         int drawn = mesh.draw(mesh.opaque, frustum, textures.ids, uUnlit, uShine, camX, camY, camZ);
         drawn += drawDynamicParts(false);
@@ -351,6 +366,7 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         if (showChar) drawCharacter();
         if (stencilOk) drawShadows(showChar);
         worldShader.use();
+        GLES20.glUniform1f(uShadowK, -1f);
 
         GLES20.glEnable(GLES20.GL_BLEND);
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
@@ -362,6 +378,12 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         drawn += drawDynamicParts(true);
         GLES20.glDepthMask(true);
         GLES20.glDisable(GLES20.GL_BLEND);
+        if (alphaShadows) {
+            GLES20.glColorMask(false, false, false, true);
+            GLES20.glClearColor(0, 0, 0, 1);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            GLES20.glColorMask(true, true, true, true);
+        }
         lastBatches = drawn;
     }
 
@@ -406,6 +428,8 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
 
     // ------------------------------------------------------------------ stencil shadows
 
+    private static final float SHADOW_K = 0.38f;
+
     private void drawShadows(boolean showChar) {
         // 1) volumes into the stencil only (z-fail: count where the volume is behind the scene)
         volShader.use();
@@ -444,9 +468,15 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_KEEP);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         quadShader.use();
-        GLES20.glUniform4f(qColor, 0f, 0f, 0.02f, 0.38f * world.daylight);
+        if (alphaShadows) {
+            // colour *= destination alpha (1 - k * sunlight): faces turned from the sun are left alone
+            GLES20.glBlendFunc(GLES20.GL_ZERO, GLES20.GL_DST_ALPHA);
+            GLES20.glUniform4f(qColor, 0f, 0f, 0f, 1f);
+        } else {
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+            GLES20.glUniform4f(qColor, 0f, 0f, 0.02f, SHADOW_K * world.daylight);
+        }
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadVbo);
         GLES20.glEnableVertexAttribArray(0);
         GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
@@ -476,9 +506,8 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         Character c = player;
         float[] L = LIMBS[i];
         float t = SystemClock.uptimeMillis() / 1000f;
-        float swing = (float) Math.sin(c.walkPhase) * 0.9f * c.walkAmount;
+        float swing = (float) Math.sin(c.walkPhase) * 0.75f * c.walkAmount;
         float idle = (float) Math.sin(t * 1.6f) * 0.05f * (1f - c.walkAmount);
-        boolean air = !c.grounded && !c.dead && !c.climbing;
         float climb = c.climbing ? (float) Math.sin(t * 9f) : 0;
         Matrix.setIdentityM(m, 0);
         Matrix.translateM(m, 0, c.x, c.y, c.z);
@@ -494,10 +523,11 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             if (i == 3) angle = -20f * climb;
             if (i == 4) angle = 20f * climb;
         } else {
-            if (i == 1) angle = air ? 180f : (float) Math.toDegrees(swing + idle);
-            if (i == 2) angle = air ? 180f : (float) Math.toDegrees(-swing - idle);
-            if (i == 3) angle = air ? 0 : (float) Math.toDegrees(-swing);
-            if (i == 4) angle = air ? 0 : (float) Math.toDegrees(swing);
+            float k = c.dead ? 0 : airBlend, w = 1f - k;
+            if (i == 1) angle = 180f * k + w * (float) Math.toDegrees(swing + idle);
+            if (i == 2) angle = 180f * k + w * (float) Math.toDegrees(-swing - idle);
+            if (i == 3) angle = w * (float) Math.toDegrees(-swing);
+            if (i == 4) angle = w * (float) Math.toDegrees(swing);
         }
         Matrix.translateM(m, 0, L[3], L[6], L[5]);
         if (c.dead) {

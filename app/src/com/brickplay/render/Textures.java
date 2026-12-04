@@ -315,7 +315,7 @@ public final class Textures {
         int n = 128, ss = 4;
         int[] p = new int[n * n];
         final float cx = 64, ux = 40f, uy = 54f, y0 = 62;     // face units: x half-width 36 px, taller in y
-        final float R = 1.0f, ccy = -0.62f, th0 = (float) Math.acos(0.72);
+        final float R = 0.95f, ccy = -0.55f, th0 = (float) Math.acos(0.70);
         for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++) {
                 int ink = 0;
@@ -323,9 +323,9 @@ public final class Textures {
                     for (int sx = 0; sx < ss; sx++) {
                         float u = (x + (sx + 0.5f) / ss - cx) / ux, v = (y + (sy + 0.5f) / ss - y0) / uy;
                         boolean on = false;
-                        // eyes: left one a touch larger, like a hand-drawn face
+                        // eyes: two upright ovals
                         for (int k = -1; k <= 1; k += 2) {
-                            float ex = k * 0.52f, ey = -0.56f, rx = k < 0 ? 0.21f : 0.19f, ry = k < 0 ? 0.25f : 0.23f;
+                            float ex = k * 0.42f, ey = -0.5f, rx = 0.15f, ry = 0.25f;
                             float dx = (u - ex) / rx, dy = (v - ey) / ry;
                             if (dx * dx + dy * dy < 1f) on = true;
                         }
@@ -336,8 +336,8 @@ public final class Textures {
                         if (th > (float) Math.PI - th0) th = (float) Math.PI - th0;
                         float qx = R * (float) Math.cos(th), qy = ccy + R * (float) Math.sin(th);
                         float dist = (float) Math.hypot(u - qx, v - qy);
-                        float end = Math.abs((float) Math.cos(th)) / 0.72f;
-                        float half = 0.15f - 0.06f * end * end;
+                        float end = Math.abs((float) Math.cos(th)) / 0.70f;
+                        float half = 0.11f - 0.055f * end * end;
                         if (dist < half) on = true;
                         if (on) ink++;
                     }

@@ -22,7 +22,7 @@ import javax.imageio.ImageIO;
  * Usage: java Preview <place> <out.png> [yawDeg pitchDeg dist] [targetX targetY targetZ]
  */
 public final class Preview {
-    static int W = 960, H = 540;
+    static int W = Integer.getInteger("w", 960), H = Integer.getInteger("h", 540);
     static float[] color = new float[W * H * 3];
     static float[] depth = new float[W * H];
     static float[] vp = new float[16];
@@ -71,7 +71,7 @@ public final class Preview {
                 depth[y * W + x] = Float.MAX_VALUE;
             }
         for (WorldMesh.Batch b : mesh.opaque) drawBatch(b, 1, null, false);
-        drawCharacter(w.spawnX, w.spawnY, w.spawnZ);
+        if (System.getProperty("nochar") == null) drawCharacter(w.spawnX, w.spawnY, w.spawnZ);
         if (!"noshadow".equals(System.getProperty("shadows"))) {
             ShadowVolumes sv = ShadowVolumes.build(w.parts, sun);
             int[] stencil = new int[W * H];
@@ -90,6 +90,12 @@ public final class Preview {
             img.setRGB(i % W, i / W, (r << 16) | (g << 8) | bl);
         }
         ImageIO.write(img, "png", new File(a[1]));
+        String dOut = System.getProperty("depthOut");
+        if (dOut != null) { // raw little-endian floats, NDC depth per pixel (MAX_VALUE = sky)
+            java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(W * H * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < W * H; i++) bb.putFloat(depth[i]);
+            Files.write(Paths.get(dOut), bb.array());
+        }
         System.out.println("parts=" + w.parts.size() + " verts=" + mesh.totalVerts + " batches=" + (mesh.opaque.size() + mesh.transparent.size()));
     }
 

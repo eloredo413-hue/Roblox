@@ -20,50 +20,31 @@ final class HomeArt {
 
     static final int ICON_PLACES = 0, ICON_FOLDER = 1, ICON_GEAR = 2, ICON_AVATAR = 3, ICON_HELP = 4, ICON_ABOUT = 5;
 
-    /** Blue backdrop with a skyline of blocky towers fading into the haze. */
+    /** Blue backdrop: an original city rendered by BrickPlay itself and tinted blue. */
     static final class Backdrop extends View {
-        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        Backdrop(Context c) { super(c); }
+        private final Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private android.graphics.Bitmap city;
+        Backdrop(Context c) {
+            super(c);
+            try {
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+                city = android.graphics.BitmapFactory.decodeResource(c.getResources(), com.brickplay.player.R.drawable.home_city, o);
+            } catch (Throwable t) {
+                city = null; // out of memory on a tiny phone: plain blue
+            }
+        }
 
+        /** The pre-rendered blue city (tools/make_home_city.py), scaled to cover the screen, anchored to the bottom. */
         @Override
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight();
-            p.setShader(new LinearGradient(0, 0, 0, h, 0xFF1C4FA8, 0xFF123B82, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, w, h, p);
-            p.setShader(null);
-            float u = Math.max(w, h) / 100f;
-            Random r = new Random(2014);
-            // three rows of towers, back to front, each a little darker and more solid
-            int[] cols = { 0x302A63C0, 0x50245AB0, 0x701E4C9A };
-            float[] base = { h * 0.62f, h * 0.74f, h * 0.88f };
-            for (int row = 0; row < 3; row++) {
-                float x = -u * 2;
-                while (x < w) {
-                    float bw = u * (4 + r.nextInt(7)), bh = u * (8 + r.nextInt(row == 0 ? 30 : 22));
-                    float top = base[row] - bh;
-                    p.setColor(cols[row]);
-                    c.drawRect(x, top, x + bw, h, p);
-                    // stepped top or a spire now and then
-                    if (r.nextInt(4) == 0) c.drawRect(x + bw * 0.25f, top - u * 3, x + bw * 0.75f, top, p);
-                    if (r.nextInt(9) == 0) {
-                        Path sp = new Path();
-                        sp.moveTo(x + bw * 0.3f, top);
-                        sp.lineTo(x + bw * 0.5f, top - u * 12);
-                        sp.lineTo(x + bw * 0.7f, top);
-                        sp.close();
-                        c.drawPath(sp, p);
-                    }
-                    // windows
-                    p.setColor(0x14FFFFFF);
-                    for (float wy = top + u * 1.5f; wy < h - u; wy += u * 2.2f)
-                        for (float wx = x + u * 0.8f; wx < x + bw - u; wx += u * 1.6f) c.drawRect(wx, wy, wx + u * 0.7f, wy + u * 1.0f, p);
-                    x += bw + u * (0.3f + r.nextInt(3) * 0.5f);
-                }
-            }
-            // haze over the bottom so the tiles read clearly
-            p.setShader(new LinearGradient(0, h * 0.4f, 0, h, 0x00133C84, 0xC0123A80, Shader.TileMode.CLAMP));
-            c.drawRect(0, h * 0.4f, w, h, p);
-            p.setShader(null);
+            c.drawColor(0xFF1A4596);
+            if (city == null) return;
+            float s = Math.max(w / (float) city.getWidth(), h / (float) city.getHeight());
+            float dw = city.getWidth() * s, dh = city.getHeight() * s;
+            android.graphics.RectF dst = new android.graphics.RectF((w - dw) / 2, h - dh, (w + dw) / 2, h);
+            c.drawBitmap(city, null, dst, p);
         }
     }
 

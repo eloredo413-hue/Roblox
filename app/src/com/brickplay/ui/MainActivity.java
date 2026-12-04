@@ -54,7 +54,7 @@ public final class MainActivity extends Activity {
     public static final String PREF_SHADOWS = "stencilShadows";
     public static final String PREF_SCRIPTS = "runScripts";
     public static final String PREF_HEAD = "avatarHead", PREF_TORSO = "avatarTorso", PREF_LEGS = "avatarLegs";
-    public static final String VERSION = "2.1";
+    public static final String VERSION = "2.2";
     private static final int PERM = 2;
 
     private SharedPreferences prefs;

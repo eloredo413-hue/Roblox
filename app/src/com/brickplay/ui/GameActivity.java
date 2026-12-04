@@ -186,7 +186,9 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
         engine = scripts;
         gl = new GLSurfaceView(this);
         gl.setEGLContextClientVersion(2);
-        gl.setEGLConfigChooser(new StencilConfigChooser(shadows != null));
+        boolean alpha = shadows != null && StencilConfigChooser.hasAlphaStencilConfig();
+        if (alpha) gl.getHolder().setFormat(android.graphics.PixelFormat.RGBA_8888);
+        gl.setEGLConfigChooser(new StencilConfigChooser(shadows != null, alpha));
         if (Build.VERSION.SDK_INT >= 11) gl.setPreserveEGLContextOnPause(true);
         renderer = new GameRenderer(world, col, mesh, shadows, player, scripts, input, this);
         gl.setRenderer(renderer);
