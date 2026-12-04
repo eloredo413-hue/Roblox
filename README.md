@@ -47,6 +47,25 @@ Turn scripts off in Settings to fall back to name-based kill bricks.
 Not supported (they need the internet): custom meshes and unions (drawn as their bounding boxes), decals and
 images, smooth terrain, sounds, tools.
 
+## BrickPlay Lite (Android 1.5 and up)
+
+`dist/BrickPlayLite.apk` (about 240 KB) is a separate app for very old phones such as the Samsung Galaxy Spica
+(Android 1.5, ARM11 at 800 MHz, 320x480). It shares the place loader, physics and Lua engine with the main app,
+but draws with fixed-function OpenGL ES 1.0 (VBOs when the GPU has ES 1.1), lighting is baked into the vertex
+colours, and shadows are a soft blob under the character. The controls work with one finger, since Android 1.5
+has no multitouch: thumbstick bottom-left, jump bottom-right (slide onto it from the stick), drag elsewhere to
+turn the camera. Hardware keys also work: d-pad/trackball walks; centre, search, camera or volume-up jumps;
+volume-down zooms out; Menu opens chat (`/reset` respawns); Back leaves.
+
+Places are loaded with a small heap in mind (about 16 MB on these phones). Very large places can still run out
+of memory, and the app says so instead of crashing. Lua scripts and studs can be turned off on the start screen.
+
+    ANDROID_HOME=/path/to/sdk ANDROID15_JAR=/path/to/android-1.5/android.jar ./build_lite.sh
+                                                 # -> build-lite/BrickPlayLite.apk
+
+`ANDROID15_JAR` is the `android.jar` from the Android 1.5 SDK platform (`android-1.5_r04`). The code is compiled
+against it so that any API newer than Android 1.5 is a compile error.
+
 ## Building
 
 Needs a JDK (17+) and the Android SDK command-line tools (`platforms;android-34` or newer, `build-tools;35.0.0`).
@@ -58,6 +77,8 @@ local `debug.keystore`.
 
 `tools/make_demo_maps.py` regenerates the demo places. `tools/preview/Preview.java` renders a place to a PNG on a
 desktop using the same mesh data, textures, lighting and stencil shadows as the game.
+`tools/make_home_city.py` builds the city place and renders the home-screen backdrop
+(`app/res/drawable-nodpi/home_city.jpg`) with it.
 
 ## Layout
 
@@ -67,6 +88,7 @@ desktop using the same mesh data, textures, lighting and stencil shadows as the 
     app/src/com/brickplay/game    character physics, renderer, input
     app/src/com/brickplay/script  Lua engine bridge: instance API, signals, data types
     app/src/com/brickplay/ui      home screen, file browser, game screen, HUD
+    lite/src/com/brickplay/lite   BrickPlay Lite: ES 1.x renderer, one-finger controls, screens
     app/libs                      LuaJ 3.0.1 (trimmed), MIT licence in LUAJ-LICENSE.txt
 
 ## Credits

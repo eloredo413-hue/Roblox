@@ -50,7 +50,7 @@ public final class CollisionWorld {
         count = staticCount;
         dynParts.clear();
         dynBox.clear();
-        if (off.length < parts.size()) off = java.util.Arrays.copyOf(off, parts.size() + 64);
+        if (off.length < parts.size()) { boolean[] n = new boolean[parts.size() + 64]; System.arraycopy(off, 0, n, 0, off.length); off = n; }
         float[] w = new float[9];
         for (int pi = 0; pi < parts.size(); pi++) {
             Part p = parts.get(pi);
