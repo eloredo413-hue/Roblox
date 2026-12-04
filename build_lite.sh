@@ -22,6 +22,10 @@ echo "== resources"
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$PLATFORM" --manifest lite/AndroidManifest.xml \
     --min-sdk-version $MIN_SDK --target-sdk-version 3 -A app/assets --java "$OUT/gen" "$OUT/res/res.zip"
 
+# Android 1.5-2.1 can't read aapt2's UTF-8 string pools (the icon wouldn't load): rewrite them as UTF-16
+(cd "$OUT" && unzip -q -o unsigned.apk resources.arsc && python3 ../tools/arsc_utf16.py resources.arsc resources16.arsc \
+    && mv resources16.arsc resources.arsc && zip -q -0 unsigned.apk resources.arsc && rm resources.arsc)
+
 echo "== java (against $(basename "$(dirname "$API_JAR")"))"
 {
   find lite/src "$OUT/gen" app/src/com/brickplay/io app/src/com/brickplay/world app/src/com/brickplay/script -name '*.java'
