@@ -21,7 +21,7 @@ final class LiteControls extends View {
     private static final String[] MENU = { "Chat", "Help...", "Exit" };
     private final Input input;
     Buttons buttons;
-    com.brickplay.game.Sfx sfx;
+    volatile com.brickplay.game.Sfx sfx;
     private int pressedMenu = -1;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
@@ -78,7 +78,9 @@ final class LiteControls extends View {
                     // slide onto the jump button to jump while walking
                     if (dist(x, y, jumpCx(), jumpCy()) < jumpR() * 1.3f) input.jump = true;
                 } else if (mode == 3) {
-                    input.addLook(-(x - lastX) / (180 * dp), -(y - lastY) / (240 * dp));
+                    // as in the main app: drag right turns right, drag down looks down from higher up
+                    float k = 0.006f / dp;
+                    input.addLook(-(x - lastX) * k, (y - lastY) * k);
                 }
                 lastX = x; lastY = y;
                 break;

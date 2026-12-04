@@ -28,6 +28,7 @@ final class LiteMesh {
         int tex;
         boolean transparent;
         ByteBuffer data;
+        Batch next;       // while building: the next batch of the same texture and area (this one is full)
         int verts;
         int vbo; // 0 = draw from client memory
         float cx, cy, cz, radius;
@@ -53,86 +54,172 @@ final class LiteMesh {
         return l;
     }
 
-    /** Builds the static parts (or, with local = true, one part centred at the origin without rotation). */
+    /** Direction halfway between the sun and straight up: where a shiny face catches the sun's highlight. */
+    private static final float[] HALF = norm(SUN[0], SUN[1] + 1f, SUN[2]);
+
+    /**
+     * The baked "glossy plastic" sheen added to a lit colour: a highlight on faces turned towards the sun and,
+     * on the sides of parts, a soft gradient from a darker bottom edge to a brighter top edge, as plastic reflects
+     * the sky above and the ground below. t is how high the vertex is on its face (0 bottom .. 1 top).
+     */
+    static float gloss(World w, float nx, float ny, float nz, float t) {
+        float h = Math.max(0, nx * HALF[0] + ny * HALF[1] + nz * HALF[2]);
+        h *= h; h *= h;                          // ^4: a broad highlight on faces turned up towards the sun
+        float side = 1f - Math.abs(ny);
+        // the sun's reflection on the sides: a bright stripe down the sun side of cylinders and balls
+        float r = Math.max(0, nx * SIDE[0] + nz * SIDE[2]);
+        r *= r; r *= r; r *= r;                  // ^8
+        return (0.24f * h + side * (0.26f * t - 0.09f) + side * 0.22f * r) * (0.4f + 0.6f * w.daylight);
+    }
+
+    private static final float[] SIDE = norm(SUN[0], 0, SUN[2]);
+
+    private static final boolean LITTLE = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
+
+    private static void putInt(byte[] a, int o, int v) {
+        if (LITTLE) { a[o] = (byte) v; a[o + 1] = (byte) (v >> 8); a[o + 2] = (byte) (v >> 16); a[o + 3] = (byte) (v >> 24); }
+        else { a[o + 3] = (byte) v; a[o + 2] = (byte) (v >> 8); a[o + 1] = (byte) (v >> 16); a[o] = (byte) (v >> 24); }
+    }
+
+    private static int texOf(Part p, int matTex, int f) {
+        if (p.truss) return Materials.TEX_TRUSS;
+        if (matTex >= 0) return matTex;
+        if (f >= 0) {
+            int sf = p.surfaces[f];
+            if (sf == Part.SURF_STUDS) return Materials.TEX_STUDS;
+            if (sf == Part.SURF_INLET) return Materials.TEX_INLET;
+            if (sf == Part.SURF_WELD) return Materials.TEX_WELD;
+            if (sf == Part.SURF_GLUE) return Materials.TEX_GLUE;
+        }
+        return Materials.TEX_SMOOTH;
+    }
+
+    private static boolean skip(Part p, boolean local) { return !p.visible || p.removed || (!local && p.dynamic); }
+
+    private static float alphaOf(Part p) {
+        return p.material == Materials.FORCE_FIELD ? Math.min(p.alpha, 0.5f) : p.alpha;
+    }
+
+    private static long areaKey(Part p, boolean local) {
+        boolean big = p.vsx > 2 * CHUNK || p.vsy > 2 * CHUNK || p.vsz > 2 * CHUNK;
+        int ckx = big || local ? 0x7FFFF : (int) Math.floor(p.px / CHUNK);
+        int ckz = big || local ? 0x7FFFF : (int) Math.floor(p.pz / CHUNK);
+        return (((long) ckx & 0xFFFFF) << 44) | (((long) ckz & 0xFFFFF) << 24) | (alphaOf(p) < 0.99f ? 1 : 0);
+    }
+
+    /**
+     * Builds the static parts (or, with local = true, one part centred at the origin without rotation).
+     * Two passes: the first counts each batch's vertices, the second writes them straight into buffers of exactly
+     * that size, one triangle at a time with a single bulk copy (on Android 1.5, with no JIT and a 16 MB heap,
+     * per-value putFloat calls were slow and growing buffers needed several times the memory).
+     */
     static LiteMesh build(World world, List<Part> parts, boolean local) {
         LiteMesh m = new LiteMesh();
-        HashMap<Long, Batch> open = new HashMap<Long, Batch>();
-        float[] w = new float[3];
+        HashMap<Long, Batch> first = new HashMap<Long, Batch>();
+        Batch[] cache = new Batch[Materials.TEX_COUNT];   // the current part's area's batches, by texture
+        long cacheArea = -1;
+        // ---- pass 1: count
         for (int pi = 0; pi < parts.size(); pi++) {
             Part p = parts.get(pi);
-            if (!p.visible || p.removed || (!local && p.dynamic)) continue;
+            if (skip(p, local)) continue;
+            Shapes s = Shapes.get(p.visualShape, false);
+            int matTex = Materials.texture(p.material);
+            long area = areaKey(p, local);
+            if (area != cacheArea) { java.util.Arrays.fill(cache, null); cacheArea = area; }
+            boolean transp = (area & 1) != 0;
+            for (int t = 0; t < s.triCount; t++) {
+                int tex = texOf(p, matTex, s.face[t]);
+                Batch b = cache[tex];
+                if (b == null) {
+                    Long key = Long.valueOf(area | ((long) tex << 4));
+                    b = first.get(key);
+                    if (b == null) { b = newBatch(m, tex, transp); first.put(key, b); }
+                    while (b.next != null) b = b.next;
+                    cache[tex] = b;
+                }
+                if (b.verts + 3 > MAX_VERTS) {
+                    Batch nb = newBatch(m, tex, transp);
+                    b.next = nb;
+                    b = cache[tex] = nb;
+                }
+                b.verts += 3;
+            }
+        }
+        for (Batch b : m.opaque) alloc(b);
+        for (Batch b : m.transparent) alloc(b);
+        // ---- pass 2: write
+        java.util.Arrays.fill(cache, null);
+        cacheArea = -1;
+        float[] w = new float[3];
+        byte[] tri = new byte[3 * STRIDE];
+        for (int pi = 0; pi < parts.size(); pi++) {
+            Part p = parts.get(pi);
+            if (skip(p, local)) continue;
             Shapes s = Shapes.get(p.visualShape, false);
             int matTex = Materials.texture(p.material);
             boolean unlit = p.material == Materials.NEON;
-            float alpha = p.alpha;
-            if (p.material == Materials.FORCE_FIELD) alpha = Math.min(alpha, 0.5f);
-            boolean transp = alpha < 0.99f;
-            boolean big = p.vsx > 2 * CHUNK || p.vsy > 2 * CHUNK || p.vsz > 2 * CHUNK;
-            int ckx = big || local ? 0x7FFFF : (int) Math.floor(p.px / CHUNK);
-            int ckz = big || local ? 0x7FFFF : (int) Math.floor(p.pz / CHUNK);
-            long areaKey = (((long) ckx & 0xFFFFF) << 44) | (((long) ckz & 0xFFFFF) << 24) | (transp ? 1 : 0);
+            // plastic is the shiny one; textured materials only get a little of it
+            float shine = unlit ? 0 : matTex < 0 ? 1f : 0.35f;
+            long area = areaKey(p, local);
+            if (area != cacheArea) { java.util.Arrays.fill(cache, null); cacheArea = area; }
             float sx = p.vsx, sy = p.vsy, sz = p.vsz;
-            int ca = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+            int ca = Math.max(0, Math.min(255, Math.round(alphaOf(p) * 255)));
+            float[] rot = p.rot, pos = s.pos, nrm = s.nrm;
             for (int t = 0; t < s.triCount; t++) {
-                int f = s.face[t];
-                int tex;
-                if (p.truss) tex = Materials.TEX_TRUSS;
-                else if (matTex >= 0) tex = matTex;
-                else if (f >= 0 && p.surfaces[f] == Part.SURF_STUDS) tex = Materials.TEX_STUDS;
-                else if (f >= 0 && p.surfaces[f] == Part.SURF_INLET) tex = Materials.TEX_INLET;
-                else if (f >= 0 && p.surfaces[f] == Part.SURF_WELD) tex = Materials.TEX_WELD;
-                else if (f >= 0 && p.surfaces[f] == Part.SURF_GLUE) tex = Materials.TEX_GLUE;
-                else tex = Materials.TEX_SMOOTH;
-                Long key = areaKey | ((long) tex << 4);
-                Batch b = open.get(key);
-                if (b == null || b.verts + 3 > MAX_VERTS) {
-                    b = new Batch();
-                    b.tex = tex;
-                    b.transparent = transp;
-                    b.data = ByteBuffer.allocateDirect(256 * STRIDE).order(ByteOrder.nativeOrder());
-                    open.put(key, b);
-                    (transp ? m.transparent : m.opaque).add(b);
-                }
-                if (b.data.remaining() < 3 * STRIDE) b.data = grow(b.data);
+                int tex = texOf(p, matTex, s.face[t]);
+                Batch b = cache[tex];
+                if (b == null) { b = first.get(Long.valueOf(area | ((long) tex << 4))); cache[tex] = b; }
+                while (b.data.remaining() < 3 * STRIDE) b = cache[tex] = b.next;
                 int o = t * 9;
-                float ax = s.pos[o] * sx, ay = s.pos[o + 1] * sy, az = s.pos[o + 2] * sz;
-                float bx = s.pos[o + 3] * sx, by = s.pos[o + 4] * sy, bz = s.pos[o + 5] * sz;
-                float qx = s.pos[o + 6] * sx, qy = s.pos[o + 7] * sy, qz = s.pos[o + 8] * sz;
+                float ax = pos[o] * sx, ay = pos[o + 1] * sy, az = pos[o + 2] * sz;
+                float bx = pos[o + 3] * sx, by = pos[o + 4] * sy, bz = pos[o + 5] * sz;
+                float qx = pos[o + 6] * sx, qy = pos[o + 7] * sy, qz = pos[o + 8] * sz;
                 float ux = bx - ax, uy = by - ay, uz = bz - az, vx = qx - ax, vy = qy - ay, vz = qz - az;
                 float fnx = Math.abs(uy * vz - uz * vy), fny = Math.abs(uz * vx - ux * vz), fnz = Math.abs(ux * vy - uy * vx);
                 int axis = fny >= fnx && fny >= fnz ? 1 : (fnx >= fnz ? 0 : 2);
                 float tile = Materials.tile(tex);
+                int bo = 0;
                 for (int k = 0; k < 3; k++) {
                     int vo = o + k * 3;
-                    float lx = s.pos[vo] * sx, ly = s.pos[vo + 1] * sy, lz = s.pos[vo + 2] * sz;
-                    float nx = s.nrm[vo] / sx, ny = s.nrm[vo + 1] / sy, nz = s.nrm[vo + 2] / sz;
+                    float lx = pos[vo] * sx, ly = pos[vo + 1] * sy, lz = pos[vo + 2] * sz;
+                    float nx = nrm[vo] / sx, ny = nrm[vo + 1] / sy, nz = nrm[vo + 2] / sz;
                     float nl = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
                     if (nl > 0) { nx /= nl; ny /= nl; nz /= nl; }
-                    float wnx, wny, wnz;
+                    float wx, wy, wz, wnx, wny, wnz;
                     if (local) {
-                        w[0] = lx; w[1] = ly; w[2] = lz;
+                        wx = lx; wy = ly; wz = lz;
                         wnx = nx; wny = ny; wnz = nz;
                     } else {
                         p.toWorld(lx, ly, lz, w, 0);
-                        wnx = p.rot[0] * nx + p.rot[1] * ny + p.rot[2] * nz;
-                        wny = p.rot[3] * nx + p.rot[4] * ny + p.rot[5] * nz;
-                        wnz = p.rot[6] * nx + p.rot[7] * ny + p.rot[8] * nz;
+                        wx = w[0]; wy = w[1]; wz = w[2];
+                        wnx = rot[0] * nx + rot[1] * ny + rot[2] * nz;
+                        wny = rot[3] * nx + rot[4] * ny + rot[5] * nz;
+                        wnz = rot[6] * nx + rot[7] * ny + rot[8] * nz;
                     }
-                    float l = unlit ? 1f : light(world, wnx, wny, wnz);
-                    int cr = clamp(p.r * l), cg = clamp(p.g * l), cb = clamp(p.b * l);
+                    int cr, cg, cb;
+                    if (unlit) { cr = clamp(p.r); cg = clamp(p.g); cb = clamp(p.b); }
+                    else {
+                        float l = light(world, wnx, wny, wnz);
+                        // the sheen, by how high up the part the vertex is (0 at its bottom, 1 at its top)
+                        float g = shine > 0 ? shine * gloss(world, wnx, wny, wnz, sy > 0 ? ly / sy + 0.5f : 1f) : 0;
+                        cr = clamp(p.r * l + g); cg = clamp(p.g * l + g); cb = clamp(p.b * l + g);
+                    }
                     float u, v;
                     if (axis == 1) { u = lx + sx / 2; v = lz + sz / 2; }
                     else if (axis == 0) { u = lz + sz / 2; v = ly + sy / 2; }
                     else { u = lx + sx / 2; v = ly + sy / 2; }
-                    ByteBuffer bb = b.data;
-                    bb.putFloat(w[0]).putFloat(w[1]).putFloat(w[2]);
-                    bb.put((byte) cr).put((byte) cg).put((byte) cb).put((byte) ca);
-                    bb.putFloat(u / tile).putFloat(v / tile);
-                    if (w[0] < b.minX) b.minX = w[0]; if (w[0] > b.maxX) b.maxX = w[0];
-                    if (w[1] < b.minY) b.minY = w[1]; if (w[1] > b.maxY) b.maxY = w[1];
-                    if (w[2] < b.minZ) b.minZ = w[2]; if (w[2] > b.maxZ) b.maxZ = w[2];
+                    putInt(tri, bo, Float.floatToRawIntBits(wx));
+                    putInt(tri, bo + 4, Float.floatToRawIntBits(wy));
+                    putInt(tri, bo + 8, Float.floatToRawIntBits(wz));
+                    tri[bo + 12] = (byte) cr; tri[bo + 13] = (byte) cg; tri[bo + 14] = (byte) cb; tri[bo + 15] = (byte) ca;
+                    putInt(tri, bo + 16, Float.floatToRawIntBits(u / tile));
+                    putInt(tri, bo + 20, Float.floatToRawIntBits(v / tile));
+                    bo += STRIDE;
+                    if (wx < b.minX) b.minX = wx; if (wx > b.maxX) b.maxX = wx;
+                    if (wy < b.minY) b.minY = wy; if (wy > b.maxY) b.maxY = wy;
+                    if (wz < b.minZ) b.minZ = wz; if (wz > b.maxZ) b.maxZ = wz;
                 }
-                b.verts += 3;
+                b.data.put(tri);
                 m.totalVerts += 3;
             }
         }
@@ -141,24 +228,24 @@ final class LiteMesh {
         return m;
     }
 
-    /** Doubles a batch buffer (up to MAX_VERTS) so small places never hold big empty buffers: the heap is tiny on old phones. */
-    private static ByteBuffer grow(ByteBuffer old) {
-        int cap = Math.min(MAX_VERTS * STRIDE, old.capacity() * 2);
-        ByteBuffer n = ByteBuffer.allocateDirect(cap).order(ByteOrder.nativeOrder());
-        old.flip();
-        n.put(old);
-        return n;
+    private static Batch newBatch(LiteMesh m, int tex, boolean transp) {
+        Batch b = new Batch();
+        b.tex = tex;
+        b.transparent = transp;
+        (transp ? m.transparent : m.opaque).add(b);
+        return b;
+    }
+
+    private static void alloc(Batch b) {
+        b.data = ByteBuffer.allocateDirect(b.verts * STRIDE).order(ByteOrder.nativeOrder());
     }
 
     private static int clamp(float v) { return Math.max(0, Math.min(255, Math.round(v * 255))); }
 
-    /** Shrinks the buffer to its contents and works out the bounding sphere. */
+    /** Rewinds the buffer and works out the bounding sphere. */
     private static void finish(Batch b) {
-        ByteBuffer exact = ByteBuffer.allocateDirect(b.verts * STRIDE).order(ByteOrder.nativeOrder());
-        b.data.flip();
-        exact.put(b.data);
-        exact.position(0);
-        b.data = exact;
+        b.data.position(0);
+        b.next = null;
         b.cx = (b.minX + b.maxX) / 2; b.cy = (b.minY + b.maxY) / 2; b.cz = (b.minZ + b.maxZ) / 2;
         float dx = b.maxX - b.minX, dy = b.maxY - b.minY, dz = b.maxZ - b.minZ;
         b.radius = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) / 2;

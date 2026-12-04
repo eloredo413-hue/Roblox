@@ -62,8 +62,7 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
     private boolean scriptsStarted;
     private float groundY;
     private final Anim2007 anim = new Anim2007();
-    Sfx sfx;
-    private long lastLook;
+    volatile Sfx sfx;
     private final float[] sky;
 
     LiteRenderer(World world, CollisionWorld col, LiteMesh mesh, Character player, ScriptEngine engine, Input input, Listener l) {
@@ -218,7 +217,6 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
 
     private void update(float dt) {
         input.take(look);
-        if (look[0] != 0 || look[1] != 0) lastLook = SystemClock.uptimeMillis();
         camYaw += look[0];
         camPitch = Math.max(-1.4f, Math.min(1.4f, camPitch + look[1]));
         camDist = Math.max(0.5f, Math.min(200f, camDist / look[2]));
@@ -243,20 +241,9 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
             engine.touches(player.touching);
             if (engine.collisionDirty) { engine.collisionDirty = false; col.rebuildDynamic(); }
         }
-        // one finger can't steer and turn the camera at once: the camera swings behind a walking player
-        if (player.walkAmount > 0.3f && SystemClock.uptimeMillis() - lastLook > 1200 && camDist > 1f) {
-            float diff = wrap(player.yaw - camYaw);
-            camYaw += diff * Math.min(1f, dt * 1.4f * player.walkAmount) * (Math.abs(jy) > Math.abs(jx) * 0.6f ? 1f : 0.35f);
-        }
         if (camDist < 1.0f && !player.dead) player.yaw = camYaw;
         anim.update(dt, player.pose, player.era == Character.ERA_2006, player.dead);
         if (sfx != null) sfx.character(player);
-    }
-
-    private static float wrap(float a) {
-        while (a > Math.PI) a -= 2 * Math.PI;
-        while (a < -Math.PI) a += 2 * Math.PI;
-        return a;
     }
 
     /** Tap on the 3D view: casts a ray through the tapped pixel and clicks the first part. */
@@ -427,6 +414,7 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
             { 0, 0, -1, 0.5f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f } };
     private FloatBuffer cubePos, cubeUv, faceUv;
     private ByteBuffer cubeCol;
+    private float[] cubeY;
     private final byte[] colBytes = new byte[36 * 4];
 
     private void buildCube() {
@@ -443,6 +431,8 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
                 fuv[v * 2] = front ? corner[c][0] : 0.01f;
                 fuv[v * 2 + 1] = front ? corner[c][1] : 0.01f;
             }
+        cubeY = new float[36];
+        for (int v = 0; v < 36; v++) cubeY[v] = pos[v * 3 + 1];
         cubePos = floats(pos);
         cubeUv = floats(uv);
         faceUv = floats(fuv);
@@ -468,11 +458,14 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
                 float wx = nx * cy + nz * sy, wz = -nx * sy + nz * cy;
                 float l = LiteMesh.light(world, wx, ny, wz);
                 float[] cc = c.colors[i];
-                byte r = (byte) Math.min(255, Math.round(cc[0] * l * 255)), g = (byte) Math.min(255, Math.round(cc[1] * l * 255)),
-                        b = (byte) Math.min(255, Math.round(cc[2] * l * 255));
                 for (int k = 0; k < 6; k++) {
                     int o = (f * 6 + k) * 4;
-                    colBytes[o] = r; colBytes[o + 1] = g; colBytes[o + 2] = b; colBytes[o + 3] = (byte) 255;
+                    // glossy plastic: brighter towards the top of each limb (cube corners are at y = +-0.5)
+                    float gl0 = LiteMesh.gloss(world, wx, ny, wz, cubeY[f * 6 + k] + 0.5f);
+                    colBytes[o] = (byte) Math.max(0, Math.min(255, Math.round((cc[0] * l + gl0) * 255)));
+                    colBytes[o + 1] = (byte) Math.max(0, Math.min(255, Math.round((cc[1] * l + gl0) * 255)));
+                    colBytes[o + 2] = (byte) Math.max(0, Math.min(255, Math.round((cc[2] * l + gl0) * 255)));
+                    colBytes[o + 3] = (byte) 255;
                 }
             }
             cubeCol.position(0);

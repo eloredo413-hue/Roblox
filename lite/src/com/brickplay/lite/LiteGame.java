@@ -65,15 +65,36 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
         SharedPreferences prefs = getSharedPreferences(LiteMain.PREFS, MODE_PRIVATE);
         final boolean studs = prefs.getBoolean(LiteMain.PREF_STUDS, true);
         final boolean scripts = prefs.getBoolean(LiteMain.PREF_SCRIPTS, true);
-        sfx = new Sfx(this);
-        sfx.enabled = prefs.getBoolean(LiteMain.PREF_SOUND, true);
+        final boolean soundOn = prefs.getBoolean(LiteMain.PREF_SOUND, true);
+        // sounds load on their own thread: on some phones the media server is slow to answer, and the place
+        // shouldn't wait for it (the game starts silent and the sounds come in when they're ready)
+        new Thread(new Runnable() {
+            public void run() {
+                final Sfx s = new Sfx(LiteGame.this);
+                s.enabled = soundOn;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (destroyed) { s.release(); return; }
+                        sfx = s;
+                        if (renderer != null) renderer.sfx = s;
+                        if (controls != null) controls.sfx = s;
+                    }
+                });
+            }
+        }, "sound-loader").start();
         final Intent intent = getIntent();
         new Thread(new Runnable() {
             public void run() { load(intent, studs, scripts); }
         }, "place-loader").start();
     }
 
+    private long stageStart;
+
     private void status(final String s) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (stageStart != 0) Log.i("BrickPlayLite", "took " + (now - stageStart) + " ms");
+        stageStart = now;
+        Log.i("BrickPlayLite", s);
         runOnUiThread(new Runnable() { public void run() { loading.setText(s); } });
     }
 
@@ -111,6 +132,7 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
             status("Building meshes…");
             final LiteMesh mesh = LiteMesh.build(world, world.parts, false);
             System.gc();
+            status("Starting…");
             runOnUiThread(new Runnable() { public void run() { start(world, col, mesh, player, scripts); } });
         } catch (final OutOfMemoryError e) {
             fail("This place is too big for this phone's memory.");

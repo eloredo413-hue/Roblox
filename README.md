@@ -61,7 +61,7 @@ images, smooth terrain (from 2015 on), sounds from places, tools.
 
 ## BrickPlay Lite (Android 1.5 and up)
 
-`dist/BrickPlayLite.apk` (about 340 KB) is a separate app for very old phones such as the Samsung Galaxy Spica
+`dist/BrickPlayLite.apk` (about 345 KB) is a separate app for very old phones such as the Samsung Galaxy Spica
 (Android 1.5, ARM11 at 800 MHz, 320x480). It shares the place loader, physics and Lua engine with the main app,
 but draws with fixed-function OpenGL ES 1.0 (VBOs when the GPU has ES 1.1), lighting is baked into the vertex
 colours, and shadows are a soft blob under the character. The controls work with one finger, since Android 1.5
@@ -72,10 +72,16 @@ volume-down zooms out; Menu opens chat (`/reset` respawns); Back leaves.
 Lite looks and plays like 2006-2007: a start screen styled like a games website of that time, a flat grey menu
 (Chat, Help..., Exit), a player list, a vertical health bar and a chat bar in game, no bevels; 2006-style
 physics (a jump keeps its direction until you land, a tilt and bounce on landing, grabbing small steps to climb),
-the 2007 animation and the same sound effects. Hold a file to delete it.
+the 2007 animation and the same sound effects. Bricks have a glossy plastic look like the 2006-2007 client's:
+a highlight on faces turned to the sun and a sheen that brightens towards the top of each brick, baked into the
+vertex colours so it costs nothing to draw. Dragging turns the camera like the main app (right turns right, down
+looks down); the camera only moves when you drag it. Hold a file to delete it.
 
-Places are loaded with a small heap in mind (about 16 MB on these phones). Very large places can still run out
-of memory, and the app says so instead of crashing. Lua scripts and studs can be turned off on the start screen.
+Places are loaded with a small heap in mind (about 16 MB on these phones), and 2006-2007 XML places of a few
+thousand bricks load: the XML is read straight from the file's bytes (no copy of the whole file as text), old
+physics properties nothing uses are not kept, and the 3D meshes are written into buffers of exactly the right
+size. Very large places can still run out of memory, and the app says so instead of crashing. Lua scripts and
+studs can be turned off on the start screen. Opening a `.rbxl` from a file manager also works.
 
     ANDROID_HOME=/path/to/sdk ANDROID15_JAR=/path/to/android-1.5/android.jar ./build_lite.sh
                                                  # -> build-lite/BrickPlayLite.apk

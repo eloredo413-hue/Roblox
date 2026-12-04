@@ -1,6 +1,5 @@
 package com.brickplay.io;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -23,10 +22,27 @@ public final class PlaceLoader {
     }
 
     public static byte[] readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(1 << 16);
-        byte[] buf = new byte[1 << 15];
-        int n;
-        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-        return bos.toByteArray();
+        // files and assets report their full size: read straight into an array of that size (no growing copies,
+        // which on a 16 MB heap could need three times the file)
+        int cap = Math.max(in.available(), 1 << 12);
+        byte[] b = new byte[cap];
+        int n = 0, r;
+        while (true) {
+            if (n == b.length) {
+                int c = in.read();
+                if (c < 0) break;
+                byte[] nb = new byte[b.length + (b.length >> 1) + 4096];
+                System.arraycopy(b, 0, nb, 0, n);
+                b = nb;
+                b[n++] = (byte) c;
+            }
+            r = in.read(b, n, b.length - n);
+            if (r < 0) break;
+            n += r;
+        }
+        if (n == b.length) return b;
+        byte[] out = new byte[n];
+        System.arraycopy(b, 0, out, 0, n);
+        return out;
     }
 }
