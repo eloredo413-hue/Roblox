@@ -93,6 +93,30 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
         return new int[] { p.getInt(MainActivity.PREF_HEAD, 24), p.getInt(MainActivity.PREF_TORSO, 23), p.getInt(MainActivity.PREF_LEGS, 119) };
     }
 
+    /**
+     * Places saved during a test session keep the test players' characters ("Player", "Player1"...) in the
+     * Workspace, with their health and animation scripts. They would stand around as statues, clash with the
+     * real player of the same name and run scripts meant for a live character, so they are left out.
+     */
+    static void dropSavedCharacters(Instance root) {
+        java.util.List<Instance> spaces = new java.util.ArrayList<Instance>();
+        if (root.className.equals("Workspace")) spaces.add(root);
+        for (Instance c : root.children) if (c.className.equals("Workspace")) spaces.add(c);
+        for (Instance ws : spaces) {
+            java.util.Iterator<Instance> it = ws.children.iterator();
+            while (it.hasNext()) {
+                Instance m = it.next();
+                if (!m.className.equals("Model") || !m.name().matches("Player\\d*")) continue;
+                boolean humanoid = false, head = false;
+                for (Instance c : m.children) {
+                    if (c.className.equals("Humanoid")) humanoid = true;
+                    if (c.name().equals("Head")) head = true;
+                }
+                if (humanoid && head) { it.remove(); m.parent = null; }
+            }
+        }
+    }
+
     private void load(Intent intent, boolean studs) {
         try {
             setLoading("Reading file…");
@@ -106,6 +130,7 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
             try { data = PlaceLoader.readAll(in); } finally { in.close(); }
             setLoading("Decoding place (" + (data.length / 1024) + " KB)…");
             Instance tree = PlaceLoader.parse(data);
+            dropSavedCharacters(tree);
             data = null;
             setLoading("Building bricks…");
             final World world = WorldBuilder.build(tree, studs, !scriptsOn);

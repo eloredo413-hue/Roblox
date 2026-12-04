@@ -28,6 +28,8 @@ public final class Textures {
         upload(ids[Materials.TEX_METAL], metal(), 64, true);
         upload(ids[Materials.TEX_TRUSS], truss(), 64, true);
         upload(ids[Materials.TEX_PLANKS], planks(), 128, true);
+        upload(ids[Materials.TEX_WELD], weld(), 64, true);
+        upload(ids[Materials.TEX_GLUE], glue(), 64, true);
         int[] f = new int[1];
         GLES20.glGenTextures(1, f, 0);
         face = f[0];
@@ -47,6 +49,8 @@ public final class Textures {
             case Materials.TEX_METAL: return metal();
             case Materials.TEX_TRUSS: return truss();
             case Materials.TEX_PLANKS: return planks();
+            case Materials.TEX_WELD: return weld();
+            case Materials.TEX_GLUE: return glue();
             default: return smooth();
         }
     }
@@ -78,40 +82,95 @@ public final class Textures {
     }
 
     /**
-     * One stud per tile: a raised rounded square with a bevelled edge, lit from the upper left, casting a soft
-     * shadow to the lower right. The inlet is the same shape pressed in.
+     * One stud per tile, in the plain classic style: a raised square with softly rounded corners, a thin bright
+     * edge towards the light (upper left), a darker edge and a short cast shadow to the lower right.
+     * The inlet is the same square pressed in, darker inside. Drawn 4x supersampled for clean edges.
      */
     private static int[] studs(boolean inlet) {
-        int n = 64;
+        int n = 64, ss = 4;
         int[] p = new int[n * n];
-        float c = (n - 1) / 2f, half = n * 0.30f, corner = n * 0.11f, bevel = n * 0.075f;
-        float lx = -0.7071f, ly = -0.7071f; // towards the light, in image coordinates
+        float c = n / 2f, half = n * 0.31f, corner = n * 0.075f, bevel = n * 0.055f;
+        float lx = -0.7071f, ly = -0.7071f;
         for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++) {
-                float v = 1f;
-                // faint seam between tiles
-                if (x == 0 || y == 0) v = 0.95f;
-                if (x == n - 1 || y == n - 1) v = 1.03f;
-                float d = roundRect(x - c, y - c, half, corner);
-                // outward direction of the edge (gradient of the distance), by central differences
-                float gx = roundRect(x - c + 0.5f, y - c, half, corner) - roundRect(x - c - 0.5f, y - c, half, corner);
-                float gy = roundRect(x - c, y - c + 0.5f, half, corner) - roundRect(x - c, y - c - 0.5f, half, corner);
-                float gl = (float) Math.sqrt(gx * gx + gy * gy) + 1e-4f;
-                float facing = (gx * lx + gy * ly) / gl; // +1 where the edge faces the light
-                if (!inlet) {
-                    if (d < -bevel) v = 1.05f - 0.04f * ((y - c) / half);                 // flat top, slight gradient
-                    else if (d < 0) v = 1.02f + 0.24f * facing;                           // bevel
-                    else if (d < 4f) {                                                    // soft cast shadow
-                        float sd = roundRect(x - c - 2.2f, y - c - 2.2f, half, corner);
-                        if (sd < 0) v -= 0.16f * (1f - d / 4f);
+                float sum = 0;
+                for (int sy = 0; sy < ss; sy++)
+                    for (int sx = 0; sx < ss; sx++) {
+                        float fx = x + (sx + 0.5f) / ss - c, fy = y + (sy + 0.5f) / ss - c;
+                        float v = 1f;
+                        float d = roundRect(fx, fy, half, corner);
+                        float gx = roundRect(fx + 0.5f, fy, half, corner) - roundRect(fx - 0.5f, fy, half, corner);
+                        float gy = roundRect(fx, fy + 0.5f, half, corner) - roundRect(fx, fy - 0.5f, half, corner);
+                        float gl = (float) Math.sqrt(gx * gx + gy * gy) + 1e-4f;
+                        float facing = (gx * lx + gy * ly) / gl;
+                        if (!inlet) {
+                            if (d < -bevel) v = 1.03f;
+                            else if (d < 0) v = 1.0f + 0.30f * facing;
+                            else {
+                                float sd = roundRect(fx - 2.6f, fy - 2.6f, half, corner);
+                                if (sd < 0) v -= 0.20f * Math.min(1f, -sd / 2.5f + 0.4f);
+                            }
+                        } else {
+                            if (d < -bevel) {
+                                v = 0.80f;
+                                float sd = roundRect(fx - 2.2f, fy - 2.2f, half, corner);
+                                if (sd > -bevel) v -= 0.10f; // shadow of the upper-left rim inside the hollow
+                            } else if (d < 0) v = 0.94f - 0.26f * facing;
+                        }
+                        sum += v;
                     }
-                    if (d >= -1f && d < 0.6f) v -= 0.05f;                                 // crisp outline
-                } else {
-                    if (d < -bevel) v = 0.88f + 0.04f * ((y - c) / half);                 // hollow
-                    else if (d < 0) v = 0.98f - 0.22f * facing;                           // inner wall
-                    if (d >= -1f && d < 0.6f) v -= 0.05f;
-                }
-                p[y * n + x] = grey(v);
+                p[y * n + x] = grey(sum / (ss * ss));
+            }
+        return p;
+    }
+
+    /** Weld surface: an X groove corner to corner, bright on one side, dark on the other. */
+    private static int[] weld() {
+        int n = 64, ss = 4;
+        int[] p = new int[n * n];
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++) {
+                float sum = 0;
+                for (int sy = 0; sy < ss; sy++)
+                    for (int sx = 0; sx < ss; sx++) {
+                        float fx = x + (sx + 0.5f) / ss, fy = y + (sy + 0.5f) / ss;
+                        float v = 1f;
+                        for (int k = 0; k < 2; k++) {
+                            // signed distance to the diagonals (wrapping so the lines meet across tiles)
+                            float t = k == 0 ? fx - fy : fx + fy - n;
+                            t = t - n * Math.round(t / n);
+                            float dd = t / 1.4142f;
+                            if (Math.abs(dd) < 1.0f) v = 0.74f;
+                            else if (dd >= 1.0f && dd < 2.2f) v = Math.min(v, k == 0 ? 1.22f : 0.86f);
+                            else if (dd <= -1.0f && dd > -2.2f) v = Math.min(v, k == 0 ? 0.86f : 1.22f);
+                        }
+                        sum += v;
+                    }
+                p[y * n + x] = grey(sum / (ss * ss));
+            }
+        return p;
+    }
+
+    /** Glue surface: a wobbly blob outline pressed into the face. */
+    private static int[] glue() {
+        int n = 64, ss = 4;
+        int[] p = new int[n * n];
+        float c = n / 2f;
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++) {
+                float sum = 0;
+                for (int sy = 0; sy < ss; sy++)
+                    for (int sx = 0; sx < ss; sx++) {
+                        float fx = x + (sx + 0.5f) / ss - c, fy = y + (sy + 0.5f) / ss - c;
+                        float a = (float) Math.atan2(fy, fx), r = (float) Math.sqrt(fx * fx + fy * fy);
+                        float edge = n * 0.36f + 2.6f * (float) Math.sin(a * 7) + 1.6f * (float) Math.sin(a * 3 + 1.3f);
+                        float d = r - edge;
+                        float v = 1f;
+                        if (Math.abs(d) < 1.2f) v = 0.76f;
+                        else if (d < 0 && d > -2.6f) v = 1.0f + 0.2f * (float) (-(fx + fy) / (r + 1e-3f) * 0.7071f); // lit rim
+                        sum += v;
+                    }
+                p[y * n + x] = grey(sum / (ss * ss));
             }
         return p;
     }
@@ -248,37 +307,43 @@ public final class Textures {
         return p;
     }
 
-    /** Head texture: the front face is the whole image; the very corner pixels are plain skin. */
+    /**
+     * Head texture: the classic simple smile, stretched tall. Two upright oval eyes and one thick curved
+     * mouth that thins toward rounded ends; everything else is plain skin (tinted by the head colour).
+     */
     private static int[] face() {
-        int n = 128;
+        int n = 128, ss = 4;
         int[] p = new int[n * n];
+        final float cx = 64, ux = 40f, uy = 54f, y0 = 62;     // face units: x half-width 36 px, taller in y
+        final float R = 1.0f, ccy = -0.62f, th0 = (float) Math.acos(0.72);
         for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++) {
-                int col = grey(1f);
-                // eyes: tall rounded ovals with a highlight
-                for (int s = -1; s <= 1; s += 2) {
-                    float ex = 64 + s * 22, ey = 54;
-                    float dx = (x - ex) / 9f, dy = (y - ey) / 14f;
-                    if (dx * dx + dy * dy < 1f) {
-                        col = 0xFF2A1F1A;
-                        float hx = (x - (ex - 3)) / 3.2f, hy = (y - (ey - 6)) / 3.2f;
-                        if (hx * hx + hy * hy < 1f) col = 0xFFF4F4F4;
+                int ink = 0;
+                for (int sy = 0; sy < ss; sy++)
+                    for (int sx = 0; sx < ss; sx++) {
+                        float u = (x + (sx + 0.5f) / ss - cx) / ux, v = (y + (sy + 0.5f) / ss - y0) / uy;
+                        boolean on = false;
+                        // eyes: left one a touch larger, like a hand-drawn face
+                        for (int k = -1; k <= 1; k += 2) {
+                            float ex = k * 0.52f, ey = -0.56f, rx = k < 0 ? 0.21f : 0.19f, ry = k < 0 ? 0.25f : 0.23f;
+                            float dx = (u - ex) / rx, dy = (v - ey) / ry;
+                            if (dx * dx + dy * dy < 1f) on = true;
+                        }
+                        // mouth: arc of a circle, nearest point clamped to the arc's ends
+                        float dx = u, dy = v - ccy;
+                        float th = (float) Math.atan2(dy, dx);
+                        if (th < th0) th = th0;
+                        if (th > (float) Math.PI - th0) th = (float) Math.PI - th0;
+                        float qx = R * (float) Math.cos(th), qy = ccy + R * (float) Math.sin(th);
+                        float dist = (float) Math.hypot(u - qx, v - qy);
+                        float end = Math.abs((float) Math.cos(th)) / 0.72f;
+                        float half = 0.15f - 0.06f * end * end;
+                        if (dist < half) on = true;
+                        if (on) ink++;
                     }
-                }
-                // eyebrows
-                if (y >= 31 && y <= 34 && ((x >= 34 && x <= 52) || (x >= 76 && x <= 94))) col = 0xFF4A3426;
-                // small open grin
-                float mx = (x - 64) / 20f, my = (y - 86) / 12f;
-                if (mx * mx + my * my < 1f && y >= 86) {
-                    col = 0xFF5B1E1E;
-                    if (y > 92 && Math.abs(x - 64) < 9) col = 0xFFD9706E;
-                }
-                // cheeks
-                for (int s = -1; s <= 1; s += 2) {
-                    float cx = (x - (64 + s * 38)) / 9f, cy = (y - 82) / 6f;
-                    if (cx * cx + cy * cy < 1f && col == grey(1f)) col = 0xFFD9A9A0;
-                }
-                p[y * n + x] = col;
+                float k = ink / (float) (ss * ss);
+                int skin = grey(1f) & 0xFF, g = Math.round(skin + (0x10 - skin) * k);
+                p[y * n + x] = 0xFF000000 | (g << 16) | (g << 8) | g;
             }
         return p;
     }

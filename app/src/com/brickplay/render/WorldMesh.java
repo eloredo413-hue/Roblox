@@ -68,6 +68,8 @@ public final class WorldMesh {
                 else if (matTex >= 0) tex = matTex;
                 else if (f >= 0 && p.surfaces[f] == Part.SURF_STUDS) tex = Materials.TEX_STUDS;
                 else if (f >= 0 && p.surfaces[f] == Part.SURF_INLET) tex = Materials.TEX_INLET;
+                else if (f >= 0 && p.surfaces[f] == Part.SURF_WELD) tex = Materials.TEX_WELD;
+                else if (f >= 0 && p.surfaces[f] == Part.SURF_GLUE) tex = Materials.TEX_GLUE;
                 else tex = Materials.TEX_SMOOTH;
                 Long key = partKey | ((long) tex << 4);
                 Batch b = open.get(key);
@@ -209,7 +211,7 @@ public final class WorldMesh {
     }
 
     /** Plastic shine per texture: smooth plastic is glossy, rough materials barely shine. */
-    public static final float[] SHINE = { 1.0f, 0.9f, 0.6f, 0.3f, 0.12f, 0.12f, 0.08f, 1.3f, 0.7f, 0.3f };
+    public static final float[] SHINE = { 1.0f, 0.9f, 0.6f, 0.3f, 0.12f, 0.12f, 0.08f, 1.3f, 0.7f, 0.3f, 0.9f, 0.9f };
 
     public int draw(List<Batch> list, Frustum fr, int[] texIds, int uUnlit, int uShine, float camX, float camY, float camZ) {
         int drawn = 0;

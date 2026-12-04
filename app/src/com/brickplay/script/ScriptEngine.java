@@ -1704,8 +1704,11 @@ public final class ScriptEngine {
                 if (in == humanoid) {
                     if (!player.dead) { player.health -= (float) d; if (player.health <= 0) player.kill(); }
                 } else {
-                    float h = in.getFloat("Health", 100) - (float) d;
+                    float before = in.getFloat("Health", 100);
+                    if (before <= 0) return LuaValue.NONE;
+                    float h = Math.max(0, before - (float) d);
                     in.props.put("Health", h);
+                    fire(in, "HealthChanged", LuaValue.valueOf(h));
                     if (h <= 0) fire(in, "Died");
                 }
                 return LuaValue.NONE;

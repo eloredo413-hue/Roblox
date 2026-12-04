@@ -54,7 +54,7 @@ public final class MainActivity extends Activity {
     public static final String PREF_SHADOWS = "stencilShadows";
     public static final String PREF_SCRIPTS = "runScripts";
     public static final String PREF_HEAD = "avatarHead", PREF_TORSO = "avatarTorso", PREF_LEGS = "avatarLegs";
-    public static final String VERSION = "2.0";
+    public static final String VERSION = "2.1";
     private static final int PERM = 2;
 
     private SharedPreferences prefs;
@@ -451,6 +451,7 @@ public final class MainActivity extends Activity {
 
     private CheckBox setting(String label, final String key, boolean def) {
         CheckBox c = new CheckBox(this);
+        c.setTextColor(Color.WHITE);
         c.setText(label);
         c.setChecked(prefs.getBoolean(key, def));
         c.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -480,7 +481,7 @@ public final class MainActivity extends Activity {
         String[] parts = { "Head and arms", "Torso", "Legs" };
         final String[] keys = { PREF_HEAD, PREF_TORSO, PREF_LEGS };
         for (int k = 0; k < 3; k++) {
-            box.addView(text(parts[k], 14, 0xFF333333, true));
+            box.addView(text(parts[k], 14, Color.WHITE, true));
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
@@ -525,7 +526,7 @@ public final class MainActivity extends Activity {
     // ------------------------------------------------------------------ helpers
 
     private void showText(String title, String body) {
-        TextView tv = text(body, 15, 0xFF222222, false);
+        TextView tv = text(body, 15, Color.WHITE, false);
         int pad = (int) (16 * dp);
         tv.setPadding(pad, pad, pad, pad);
         ScrollView sv = new ScrollView(this);

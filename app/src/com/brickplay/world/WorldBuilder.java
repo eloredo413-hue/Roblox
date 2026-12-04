@@ -169,7 +169,7 @@ public final class WorldBuilder {
         boolean any = false;
         for (int i = 0; i < 6; i++) {
             int v = in.getInt(names[i], 0);
-            p.surfaces[i] = (v == 3 || v == 5) ? Part.SURF_STUDS : v == 4 ? Part.SURF_INLET : Part.SURF_SMOOTH;
+            p.surfaces[i] = (v == 3 || v == 5) ? Part.SURF_STUDS : v == 4 ? Part.SURF_INLET : v == 2 ? Part.SURF_WELD : v == 1 ? Part.SURF_GLUE : Part.SURF_SMOOTH;
             if (p.surfaces[i] != Part.SURF_SMOOTH) any = true;
         }
         if (classicStuds && !any && p.material == Materials.PLASTIC && p.shape == Part.BLOCK && !p.truss) {

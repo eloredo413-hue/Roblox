@@ -5,7 +5,7 @@ public final class Part {
     public static final int BLOCK = 0, WEDGE = 1, CORNER_WEDGE = 2, CYLINDER = 3, BALL = 4, CYLINDER_Y = 5;
 
     // surface types
-    public static final int SURF_SMOOTH = 0, SURF_STUDS = 1, SURF_INLET = 2;
+    public static final int SURF_SMOOTH = 0, SURF_STUDS = 1, SURF_INLET = 2, SURF_WELD = 3, SURF_GLUE = 4;
     // face order: +X(Right) -X(Left) +Y(Top) -Y(Bottom) +Z(Back) -Z(Front)
     public static final int RIGHT = 0, LEFT = 1, TOP = 2, BOTTOM = 3, BACK = 4, FRONT = 5;
 

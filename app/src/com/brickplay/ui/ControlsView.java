@@ -282,12 +282,21 @@ public final class ControlsView extends View {
         if (status.length() > 0) c.drawText(status, chatRect.right + 10 * dp, chatRect.centerY() + 4 * dp, text);
         if (note.length() > 0) c.drawText(note, leaveRect.left, leaveRect.bottom + 18 * dp, text);
         if (lastError != null && now - lastErrorFlash < 5000 && !showOutput) {
-            text.setColor(0xFFFF6060);
             text.setTextSize(11 * dp);
             String s = lastError.length() > 90 ? lastError.substring(0, 90) + "…" : lastError;
-            c.drawText(s, leaveRect.left, leaveRect.bottom + 34 * dp, text);
-            text.setColor(0xFFDDDDDD);
-            c.drawText("Script error · type /output in chat to see all", leaveRect.left, leaveRect.bottom + 48 * dp, text);
+            String hint = "Script error · type /output in chat to see all";
+            float bw = Math.max(text.measureText(s), text.measureText(hint)) + 16 * dp;
+            RectF box = new RectF(leaveRect.left, leaveRect.bottom + 10 * dp, leaveRect.left + bw, leaveRect.bottom + 54 * dp);
+            text.clearShadowLayer();
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xB0000000);
+            c.drawRoundRect(box, 4 * dp, 4 * dp, p);
+            p.setColor(0xFFD83A2E);
+            c.drawRect(box.left, box.top + 4 * dp, box.left + 3 * dp, box.bottom - 4 * dp, p);
+            text.setColor(0xFFFF7A6E);
+            c.drawText(s, box.left + 9 * dp, box.top + 18 * dp, text);
+            text.setColor(0xFFE6E6E6);
+            c.drawText(hint, box.left + 9 * dp, box.top + 35 * dp, text);
             postInvalidateDelayed(500);
         }
         text.clearShadowLayer();
@@ -295,20 +304,15 @@ public final class ControlsView extends View {
         if (dialogOpen) drawLeaveDialog(c, now);
     }
 
-    /** Light-grey glossy rounded button with white text, like the era's phone HUD. */
+    /** Flat grey rounded button with white text, like the era's phone HUD. */
     private void drawGreyButton(Canvas c, RectF r, String label, boolean pressed) {
         float rad = 3 * dp;
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new LinearGradient(0, r.top, 0, r.bottom,
-                new int[] { pressed ? 0xF0808080 : 0xF0C6C6C6, pressed ? 0xF0686868 : 0xF0A2A2A2, pressed ? 0xF0585858 : 0xF0868686 },
-                new float[] { 0, 0.5f, 1 }, Shader.TileMode.CLAMP));
+        // flat grey, no gloss
+        p.setColor(pressed ? 0xE0686868 : 0xE0939393);
         c.drawRoundRect(r, rad, rad, p);
-        p.setShader(null);
-        // top highlight line and dark outline
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1 * dp);
-        p.setColor(0x80FFFFFF);
-        c.drawLine(r.left + rad, r.top + 1.5f * dp, r.right - rad, r.top + 1.5f * dp, p);
         p.setColor(0xD0404040);
         c.drawRoundRect(r, rad, rad, p);
         p.setStyle(Paint.Style.FILL);
@@ -336,13 +340,13 @@ public final class ControlsView extends View {
         if (frac > 0) {
             boolean low = health <= 25f;
             float right = r.left + r.width() * frac;
-            int top = low ? 0xFFFF7B6B : 0xFF8BF07A, mid = low ? 0xFFE0281C : 0xFF34C228, bot = low ? 0xFF9C1208 : 0xFF1C8A12;
+            int top = low ? 0xFFC8392C : 0xFF3FA834, mid = low ? 0xFFA81E14 : 0xFF1E7F16, bot = low ? 0xFF6E0E06 : 0xFF0F520A;
             p.setShader(new LinearGradient(0, r.top, 0, r.bottom, new int[] { top, mid, bot }, new float[] { 0, 0.45f, 1 }, Shader.TileMode.CLAMP));
             c.drawRect(r.left, r.top, right, r.bottom, p);
             p.setShader(null);
             // glossy upper half
-            p.setColor(0x30FFFFFF);
-            c.drawRect(r.left, r.top, right, r.top + r.height() * 0.42f, p);
+            p.setColor(0x18FFFFFF);
+            c.drawRect(r.left, r.top, right, r.top + r.height() * 0.4f, p);
         }
         text.setTextAlign(Paint.Align.RIGHT);
         text.setTextSize(14 * dp);
@@ -401,7 +405,7 @@ public final class ControlsView extends View {
     private void drawJump(Canvas c) {
         boolean down = jumpId != -1;
         drawRingDisc(c, jumpCx, jumpCy, jumpR, down ? 0xFFD8D8D8 : 0xFFFFFFFF, down ? 0xFFB0B0B0 : 0xFFDADADA, 0.75f);
-        float s = jumpR / 38f * dp, x = jumpCx, y = jumpCy - 3 * s;
+        float s = jumpR / 38f * 0.95f, x = jumpCx, y = jumpCy - 1.5f * s; // jumpR is already in pixels
         int fill = down ? 0xE0606060 : 0xE0858585, edge = 0xE04A4A4A;
         // body parts: head, torso, two raised arms, two legs (rounded blocks)
         float[][] blocks = {

@@ -14,7 +14,7 @@ public final class Materials {
 
     // texture ids (see render.Textures)
     public static final int TEX_SMOOTH = 0, TEX_STUDS = 1, TEX_INLET = 2, TEX_WOOD = 3, TEX_BRICK = 4,
-            TEX_ROCK = 5, TEX_GRASS = 6, TEX_METAL = 7, TEX_TRUSS = 8, TEX_PLANKS = 9, TEX_COUNT = 10;
+            TEX_ROCK = 5, TEX_GRASS = 6, TEX_METAL = 7, TEX_TRUSS = 8, TEX_PLANKS = 9, TEX_WELD = 10, TEX_GLUE = 11, TEX_COUNT = 12;
 
     /** Texture for a non-plastic material, or -1 to use the surface (studs/inlet/smooth). */
     public static int texture(int mat) {
@@ -35,7 +35,7 @@ public final class Materials {
     /** Texture repeat size in studs. */
     public static float tile(int tex) {
         switch (tex) {
-            case TEX_STUDS: case TEX_INLET: case TEX_TRUSS: return 1f;
+            case TEX_STUDS: case TEX_INLET: case TEX_TRUSS: case TEX_WELD: case TEX_GLUE: return 1f;
             case TEX_BRICK: case TEX_PLANKS: return 4f;
             case TEX_GRASS: case TEX_ROCK: return 8f;
             default: return 4f;
