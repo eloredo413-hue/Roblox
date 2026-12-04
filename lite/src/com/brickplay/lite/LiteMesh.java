@@ -137,12 +137,14 @@ final class LiteMesh {
                     while (b.next != null) b = b.next;
                     cache[tex] = b;
                 }
-                if (b.verts + 3 > MAX_VERTS) {
+                int n = splits(s.pos, t * 9, p.vsx, p.vsy, p.vsz);
+                int add = 3 * n * n;
+                if (b.verts + add > MAX_VERTS) {
                     Batch nb = newBatch(m, tex, transp);
                     b.next = nb;
                     b = cache[tex] = nb;
                 }
-                b.verts += 3;
+                b.verts += add;
             }
         }
         for (Batch b : m.opaque) alloc(b);
@@ -152,6 +154,7 @@ final class LiteMesh {
         cacheArea = -1;
         float[] w = new float[3];
         byte[] tri = new byte[3 * STRIDE];
+        int[] sub = new int[6];
         for (int pi = 0; pi < parts.size(); pi++) {
             Part p = parts.get(pi);
             if (skip(p, local)) continue;
@@ -169,7 +172,6 @@ final class LiteMesh {
                 int tex = texOf(p, matTex, s.face[t]);
                 Batch b = cache[tex];
                 if (b == null) { b = first.get(Long.valueOf(area | ((long) tex << 4))); cache[tex] = b; }
-                while (b.data.remaining() < 3 * STRIDE) b = cache[tex] = b.next;
                 int o = t * 9;
                 float ax = pos[o] * sx, ay = pos[o + 1] * sy, az = pos[o + 2] * sz;
                 float bx = pos[o + 3] * sx, by = pos[o + 4] * sy, bz = pos[o + 5] * sz;
@@ -178,54 +180,86 @@ final class LiteMesh {
                 float fnx = Math.abs(uy * vz - uz * vy), fny = Math.abs(uz * vx - ux * vz), fnz = Math.abs(ux * vy - uy * vx);
                 int axis = fny >= fnx && fny >= fnz ? 1 : (fnx >= fnz ? 0 : 2);
                 float tile = Materials.tile(tex);
-                int bo = 0;
-                for (int k = 0; k < 3; k++) {
-                    int vo = o + k * 3;
-                    float lx = pos[vo] * sx, ly = pos[vo + 1] * sy, lz = pos[vo + 2] * sz;
-                    float nx = nrm[vo] / sx, ny = nrm[vo + 1] / sy, nz = nrm[vo + 2] / sz;
-                    float nl = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
-                    if (nl > 0) { nx /= nl; ny /= nl; nz /= nl; }
-                    float wx, wy, wz, wnx, wny, wnz;
-                    if (local) {
-                        wx = lx; wy = ly; wz = lz;
-                        wnx = nx; wny = ny; wnz = nz;
-                    } else {
-                        p.toWorld(lx, ly, lz, w, 0);
-                        wx = w[0]; wy = w[1]; wz = w[2];
-                        wnx = rot[0] * nx + rot[1] * ny + rot[2] * nz;
-                        wny = rot[3] * nx + rot[4] * ny + rot[5] * nz;
-                        wnz = rot[6] * nx + rot[7] * ny + rot[8] * nz;
-                    }
-                    int cr, cg, cb;
-                    if (unlit) { cr = clamp(p.r); cg = clamp(p.g); cb = clamp(p.b); }
-                    else {
-                        float l = light(world, wnx, wny, wnz);
-                        // the sheen, by how high up the part the vertex is (0 at its bottom, 1 at its top)
-                        float g = shine > 0 ? shine * gloss(world, wnx, wny, wnz, sy > 0 ? ly / sy + 0.5f : 1f) : 0;
-                        cr = clamp(p.r * l + g); cg = clamp(p.g * l + g); cb = clamp(p.b * l + g);
-                    }
-                    float u, v;
-                    if (axis == 1) { u = lx + sx / 2; v = lz + sz / 2; }
-                    else if (axis == 0) { u = lz + sz / 2; v = ly + sy / 2; }
-                    else { u = lx + sx / 2; v = ly + sy / 2; }
-                    putInt(tri, bo, Float.floatToRawIntBits(wx));
-                    putInt(tri, bo + 4, Float.floatToRawIntBits(wy));
-                    putInt(tri, bo + 8, Float.floatToRawIntBits(wz));
-                    tri[bo + 12] = (byte) cr; tri[bo + 13] = (byte) cg; tri[bo + 14] = (byte) cb; tri[bo + 15] = (byte) ca;
-                    putInt(tri, bo + 16, Float.floatToRawIntBits(u / tile));
-                    putInt(tri, bo + 20, Float.floatToRawIntBits(v / tile));
-                    bo += STRIDE;
-                    if (wx < b.minX) b.minX = wx; if (wx > b.maxX) b.maxX = wx;
-                    if (wy < b.minY) b.minY = wy; if (wy > b.maxY) b.maxY = wy;
-                    if (wz < b.minZ) b.minZ = wz; if (wz > b.maxZ) b.maxZ = wz;
-                }
-                b.data.put(tri);
-                m.totalVerts += 3;
+                // big faces are cut into tiles: old GPUs work out fog and our lighting only at the corners, so a
+                // huge floor made of two triangles took the colour of its far, fogged corners everywhere
+                int n = splits(pos, o, sx, sy, sz);
+                float inv = 1f / n;
+                for (int si = 0; si < n; si++)
+                    for (int sj = 0; sj < n - si; sj++)
+                        for (int half = 0; half < 2; half++) {
+                            if (half == 1 && sj >= n - 1 - si) break;
+                            // the sub-triangle's corners as steps along A->B (i) and A->C (j)
+                            if (half == 0) { sub[0] = si; sub[1] = sj; sub[2] = si + 1; sub[3] = sj; sub[4] = si; sub[5] = sj + 1; }
+                            else { sub[0] = si + 1; sub[1] = sj; sub[2] = si + 1; sub[3] = sj + 1; sub[4] = si; sub[5] = sj + 1; }
+                            while (b.data.remaining() < 3 * STRIDE) b = cache[tex] = b.next;
+                            int bo = 0;
+                            for (int k = 0; k < 3; k++) {
+                                float fa = sub[k * 2] * inv, fb = sub[k * 2 + 1] * inv;
+                                float lx = ax + ux * fa + vx * fb, ly = ay + uy * fa + vy * fb, lz = az + uz * fa + vz * fb;
+                                float rnx = nrm[o] + (nrm[o + 3] - nrm[o]) * fa + (nrm[o + 6] - nrm[o]) * fb;
+                                float rny = nrm[o + 1] + (nrm[o + 4] - nrm[o + 1]) * fa + (nrm[o + 7] - nrm[o + 1]) * fb;
+                                float rnz = nrm[o + 2] + (nrm[o + 5] - nrm[o + 2]) * fa + (nrm[o + 8] - nrm[o + 2]) * fb;
+                                float nx = rnx / sx, ny = rny / sy, nz = rnz / sz;
+                                float nl = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+                                if (nl > 0) { nx /= nl; ny /= nl; nz /= nl; }
+                                float wx, wy, wz, wnx, wny, wnz;
+                                if (local) {
+                                    wx = lx; wy = ly; wz = lz;
+                                    wnx = nx; wny = ny; wnz = nz;
+                                } else {
+                                    p.toWorld(lx, ly, lz, w, 0);
+                                    wx = w[0]; wy = w[1]; wz = w[2];
+                                    wnx = rot[0] * nx + rot[1] * ny + rot[2] * nz;
+                                    wny = rot[3] * nx + rot[4] * ny + rot[5] * nz;
+                                    wnz = rot[6] * nx + rot[7] * ny + rot[8] * nz;
+                                }
+                                int cr, cg, cb;
+                                if (unlit) { cr = clamp(p.r); cg = clamp(p.g); cb = clamp(p.b); }
+                                else {
+                                    float l = light(world, wnx, wny, wnz);
+                                    // the sheen, by how high up the part the vertex is (0 at its bottom, 1 at its top)
+                                    float g = shine > 0 ? shine * gloss(world, wnx, wny, wnz, sy > 0 ? ly / sy + 0.5f : 1f) : 0;
+                                    cr = clamp(p.r * l + g); cg = clamp(p.g * l + g); cb = clamp(p.b * l + g);
+                                }
+                                float u, v;
+                                if (axis == 1) { u = lx + sx / 2; v = lz + sz / 2; }
+                                else if (axis == 0) { u = lz + sz / 2; v = ly + sy / 2; }
+                                else { u = lx + sx / 2; v = ly + sy / 2; }
+                                putInt(tri, bo, Float.floatToRawIntBits(wx));
+                                putInt(tri, bo + 4, Float.floatToRawIntBits(wy));
+                                putInt(tri, bo + 8, Float.floatToRawIntBits(wz));
+                                tri[bo + 12] = (byte) cr; tri[bo + 13] = (byte) cg; tri[bo + 14] = (byte) cb; tri[bo + 15] = (byte) ca;
+                                putInt(tri, bo + 16, Float.floatToRawIntBits(u / tile));
+                                putInt(tri, bo + 20, Float.floatToRawIntBits(v / tile));
+                                bo += STRIDE;
+                                if (wx < b.minX) b.minX = wx; if (wx > b.maxX) b.maxX = wx;
+                                if (wy < b.minY) b.minY = wy; if (wy > b.maxY) b.maxY = wy;
+                                if (wz < b.minZ) b.minZ = wz; if (wz > b.maxZ) b.maxZ = wz;
+                            }
+                            b.data.put(tri);
+                            m.totalVerts += 3;
+                        }
             }
         }
         for (Batch b : m.opaque) finish(b);
         for (Batch b : m.transparent) finish(b);
         return m;
+    }
+
+    /** Tile size for big faces (studs). */
+    private static final float TILE = 48f;
+
+    /** How many pieces each edge of triangle o (scaled by sx, sy, sz) is cut into. */
+    private static int splits(float[] pos, int o, float sx, float sy, float sz) {
+        float m = 0;
+        for (int e = 0; e < 3; e++) {
+            int a = o + e * 3, b = o + ((e + 1) % 3) * 3;
+            float dx = (pos[b] - pos[a]) * sx, dy = (pos[b + 1] - pos[a + 1]) * sy, dz = (pos[b + 2] - pos[a + 2]) * sz;
+            float l = dx * dx + dy * dy + dz * dz;
+            if (l > m) m = l;
+        }
+        if (m <= TILE * TILE) return 1;
+        return Math.min(16, (int) Math.ceil(Math.sqrt(m) / TILE));
     }
 
     private static Batch newBatch(LiteMesh m, int tex, boolean transp) {
@@ -244,6 +278,7 @@ final class LiteMesh {
 
     /** Rewinds the buffer and works out the bounding sphere. */
     private static void finish(Batch b) {
+        b.verts = b.data.position() / STRIDE;
         b.data.position(0);
         b.next = null;
         b.cx = (b.minX + b.maxX) / 2; b.cy = (b.minY + b.maxY) / 2; b.cz = (b.minZ + b.maxZ) / 2;
