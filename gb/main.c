@@ -1,4 +1,5 @@
-// BrickPlay GB: a Game Boy (DMG) demake of BrickPlay. Two stages of studded bricks, kill bricks (lava), trusses,
+// BrickPlay GB: a Game Boy (DMG) demake of BrickPlay, dressed as a 1988 home computer game: it "loads from a floppy",
+// then you choose one of four maps from a grid of numbered pictures next to a big blocky avatar. Four stages of studded bricks, kill bricks (lava), trusses,
 // springs and spawn-pad checkpoints, played by a blocky figure with the 2007-style arm and leg swing and 2006-style
 // physics (a jump mostly keeps the speed it started with, a little bounce on landing). It breaks apart when it dies.
 // Build: see build_gb.sh (GBDK-2020).
@@ -37,6 +38,8 @@ static int16_t deb_x[4], deb_y[4], deb_vx[4], deb_vy[4];
 static uint8_t col_slot[32];              // which map column is in each of the 32 background map columns
 static uint8_t col_buf[MAP_H];
 static uint8_t text_buf[20];
+static uint8_t cleared[STAGE_COUNT];      // maps finished this session (a tick on the map select)
+static uint8_t selected;
 
 static uint8_t tile_at(int16_t tx, int16_t ty) {
     if (tx < 0 || tx >= MAP_W) return T_BRICK;     // walls at the ends of the stage
@@ -110,9 +113,9 @@ static void clear_bkg(void) {
 
 static void hud(void) {
     char n[6];
-    win_text(0, "STAGE   OOF    T    ");
+    win_text(0, "MAP     OOF    T    ");
     n[0] = '1' + stage; n[1] = 0;
-    win_text(6, n);
+    win_text(4, n);
     num_text(n, deaths, 3); win_text(11, n);
     num_text(n, seconds, 3); win_text(16, n);
 }
@@ -388,7 +391,7 @@ static void title_screen(void) {
             }
         set_bkg_tiles(0, y + 1, 20, 1, row);
     }
-    put_text(5, 13, "GB  DEMAKE");
+    put_text(4, 13, "1988 EDITION");
     put_text(4, 15, "PRESS  START");
     for (x = 0; x < 20; x++) row[x] = T_LAVA_TOP;
     set_bkg_tiles(0, 17, 20, 1, row);
@@ -408,6 +411,95 @@ static void message_screen(const char *line1, const char *line2) {
     wait_start();
 }
 
+static void hide_all_sprites(void) {
+    uint8_t i;
+    for (i = 0; i < 40; i++) hide_sprite(i);
+}
+
+// a 1988 home computer loading the game from a floppy disk
+static void boot_screen(void) {
+    static const char *lines[] = {
+        "BRICK BASIC V1.0",
+        "64K RAM SYSTEM",
+        "",
+        "READY.",
+        "LOAD\"BRICKPLAY\",8,1",
+        "",
+        "SEARCHING FOR",
+        "BRICKPLAY",
+        "LOADING",
+        "READY.",
+        "RUN",
+    };
+    uint8_t i, t;
+    HIDE_WIN;
+    hide_all_sprites();
+    move_bkg(0, 0);
+    clear_bkg();
+    for (i = 0; i < 11; i++) {
+        put_text(0, i + 1, lines[i]);
+        // the disk drive's clicks while "loading"
+        for (t = 0; t < (i == 8 ? 70 : 14); t++) {
+            vsync();
+            if (i == 8 && (t & 7) == 0) { NR41_REG = 0x3F; NR42_REG = 0x51; NR43_REG = 0x11; NR44_REG = 0xC0; }
+            if (joypad() & (J_START | J_A)) return;
+        }
+    }
+    for (t = 0; t < 30; t++) vsync();
+}
+
+static void place_cursor(uint8_t sel, uint8_t show) {
+    uint8_t x = panel_xy[sel * 2] + 8, y = panel_xy[sel * 2 + 1] + 16, i;
+    static const uint8_t props[4] = { 0, S_FLIPX, S_FLIPY, S_FLIPX | S_FLIPY };
+    for (i = 0; i < 4; i++) {
+        set_sprite_tile(i, SPR_CURSOR);
+        set_sprite_prop(i, props[i] | S_PALETTE);
+        if (show) move_sprite(i, x + 2 + (i & 1) * 36, y + 2 + (i >> 1) * 44);
+        else hide_sprite(i);
+    }
+}
+
+static void show_map_name(uint8_t sel) {
+    const char *nm = stage_names[sel];
+    uint8_t row[20], i, n;
+    for (i = 0; i < 20; i++) row[i] = ' ';
+    set_bkg_tiles(0, 16, 20, 1, row);
+    for (n = 0; nm[n]; n++) ;
+    put_text((20 - n) / 2, 16, nm);
+    put_text(1, 17, cleared[sel] ? "CLEARED!  A: PLAY" : "     A: PLAY      ");
+}
+
+// the map select: a big avatar on the left, four numbered map pictures on the right
+static uint8_t map_menu(void) {
+    uint8_t keys, last, i, t = 0;
+    HIDE_WIN;
+    hide_all_sprites();
+    move_bkg(0, 0);
+    set_bkg_tiles(0, 0, 20, 18, menu_map);
+    for (i = 0; i < STAGE_COUNT; i++) {
+        set_sprite_tile(4 + i, SPR_CHECK);
+        set_sprite_prop(4 + i, S_PALETTE);
+        if (cleared[i]) move_sprite(4 + i, panel_xy[i * 2] + 8 + 37, panel_xy[i * 2 + 1] + 16 + 37);
+    }
+    show_map_name(selected);
+    last = joypad();
+    while (1) {
+        vsync();
+        t++;
+        place_cursor(selected, (t & 31) < 22);
+        keys = joypad();
+        i = keys & ~last;
+        last = keys;
+        if (i & (J_LEFT | J_RIGHT)) selected ^= 1;
+        if (i & (J_UP | J_DOWN)) selected ^= 2;
+        if (i & (J_LEFT | J_RIGHT | J_UP | J_DOWN)) { show_map_name(selected); NR21_REG = 0x80; NR22_REG = 0x61; NR23_REG = 0x9D; NR24_REG = 0x87; }
+        if (i & (J_A | J_START)) { sfx_ding(1); break; }
+        if (i & J_B) { hide_all_sprites(); return 0xFF; }
+    }
+    hide_all_sprites();
+    return selected;
+}
+
 static void start_stage(void) {
     uint8_t i;
     char line[21];
@@ -417,9 +509,9 @@ static void start_stage(void) {
     for (i = 0; i < 10; i++) hide_sprite(i);
     move_bkg(0, 0);
     clear_bkg();
-    put_text(7, 6, "STAGE");
+    put_text(8, 6, "MAP");
     line[0] = '1' + stage; line[1] = 0;
-    put_text(13, 6, line);
+    put_text(12, 6, line);
     for (i = 0; nm[i]; i++) ;
     put_text((20 - i) / 2, 9, nm);
     for (i = 0; i < 90; i++) vsync();
@@ -446,6 +538,7 @@ void main(void) {
     set_bkg_data(0, BG_TILE_COUNT, bg_tiles);
     set_bkg_data(FONT_BASE, 64, font_tiles);
     set_sprite_data(0, SPRITE_TILE_COUNT, sprite_tiles);
+    set_bkg_data(MENU_BASE, MENU_TILE_COUNT, menu_tiles);
     {
         uint8_t row[20], i;
         for (i = 0; i < 20; i++) row[i] = ' ';
@@ -457,11 +550,16 @@ void main(void) {
     SHOW_SPRITES;
     DISPLAY_ON;
 
+    OBP1_REG = 0x00;                      // white, for the menu cursor and ticks
+    boot_screen();
     while (1) {
         title_screen();
-        deaths = 0; ticks = 0; seconds = 0;
-        won = 0;
-        for (stage = 0; stage < STAGE_COUNT; stage++) {
+        while (1) {
+            uint8_t pick = map_menu();
+            if (pick == 0xFF) break;           // B: back to the title
+            stage = pick;
+            deaths = 0; ticks = 0; seconds = 0;
+            won = 0;
             start_stage();
             while (1) {
                 vsync();
@@ -482,24 +580,23 @@ void main(void) {
                 if (dead) { hud(); continue; }
                 update_camera();
                 draw_player();
-                // the flag: stage clear
+                // the flag: map clear
                 if (box_touches(T_FLAG, T_POLE, 0)) {
                     for (f = 0; f < 4; f++) { sfx_ding(f & 1); vsync(); vsync(); vsync(); vsync(); vsync(); vsync(); vsync(); vsync(); }
+                    won = 1;
                     break;
                 }
-                if ((keys & J_START) && (keys & J_SELECT)) { stage = STAGE_COUNT; break; }   // quit to the title
+                if ((keys & J_START) && (keys & J_SELECT)) break;   // back to the map select
             }
-        }
-        if (stage == STAGE_COUNT) {
-            num_text(line, deaths, 3);
-            line[3] = 0;
-            {
+            if (won) {
                 char msg[21] = "OOFS 000  TIME 000 ";
                 uint8_t i;
+                cleared[stage] = 1;
+                num_text(line, deaths, 3);
                 for (i = 0; i < 3; i++) msg[5 + i] = line[i];
                 num_text(line, seconds, 3);
                 for (i = 0; i < 3; i++) msg[15 + i] = line[i];
-                message_screen("YOU DID IT!", msg);
+                message_screen(" MAP CLEAR! ", msg);
             }
         }
     }

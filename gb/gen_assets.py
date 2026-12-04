@@ -83,6 +83,9 @@ F = {
     ':': ['     ', '  #  ', '  #  ', '     ', '  #  ', '  #  ', '     '],
     '-': ['     ', '     ', '     ', ' ### ', '     ', '     ', '     '],
     '.': ['     ', '     ', '     ', '     ', '     ', ' ##  ', ' ##  '],
+    ',': ['     ', '     ', '     ', '     ', '  #  ', '  #  ', ' #   '],
+    '"': [' # # ', ' # # ', '     ', '     ', '     ', '     ', '     '],
+    '?': [' ### ', '#   #', '    #', '   # ', '  #  ', '     ', '  #  '],
     '(': ['   # ', '  #  ', ' #   ', ' #   ', ' #   ', '  #  ', '   # '],
     ')': [' #   ', '  #  ', '   # ', '   # ', '   # ', '  #  ', ' #   '],
 }
@@ -187,6 +190,9 @@ DEBRIS = [
     ['00011000', '00111000', '00111000', '00111000', '00111000', '00111000', '00111000', '00011000'],  # arm
     ['00333300', '00333300', '00333300', '00333300', '00333300', '00333300', '00333300', '00333300'],  # leg
 ]
+
+CURSOR = ['11111100', '11111100', '11000000', '11000000', '11000000', '11000000', '00000000', '00000000']
+CHECK = ['00000011', '00000111', '00001110', '11011100', '11111000', '01110000', '00100000', '00000000']
 
 # ---------------------------------------------------------------- stages: 128 x 17
 MW, MH = 128, 17
@@ -313,6 +319,211 @@ def stage2():
     return s
 
 
+def stage3():
+    s = Stage('TRUSS TOWERS')
+    for (x, y, w) in ((4, 1, 3), (20, 2, 4), (45, 1, 3), (70, 1, 4), (95, 2, 3), (112, 1, 4)):
+        s.cloud(x, y, w)
+    s.ground(0, 12)
+    s.put(2, 14, 'K')
+    s.lava(13, 50)
+    s.truss(10, 4, 13)
+    s.plat(11, 4, 4)
+    s.plat(18, 6, 3)
+    s.plat(24, 8, 2)
+    s.plat(29, 13, 4, 2)
+    s.put(31, 12, 'S')
+    s.plat(34, 2, 5)
+    s.plat(42, 5, 2)
+    s.plat(47, 8, 2)
+    s.ground(51, 64)
+    s.put(55, 14, 'K')
+    s.truss(62, 3, 13)
+    s.plat(63, 3, 5)
+    s.lava(65, 100)
+    for (x, y, w) in ((71, 5, 2), (75, 7, 2), (79, 9, 1), (82, 11, 1)):
+        s.plat(x, y, w)
+    s.plat(85, 13, 3, 2)
+    s.put(86, 12, 'S')
+    s.plat(89, 2, 4)
+    s.plat(96, 5, 2)
+    s.plat(100, 8, 2)
+    s.ground(101, 127)
+    s.flag(120, 6, 13)
+    s.start = (2, 13)
+    return s
+
+
+def stage4():
+    s = Stage('BRICK CASTLE')
+    for (x, y, w) in ((6, 2, 3), (30, 1, 4), (52, 2, 3), (84, 1, 3), (106, 2, 4)):
+        s.cloud(x, y, w)
+    s.ground(0, 15)
+    s.put(2, 14, 'K')
+    s.plat(8, 11, 2, 3)                      # the outer wall
+    s.lava(16, 21)                           # the moat
+    s.ground(22, 40)
+    s.truss(25, 8, 13)
+    s.plat(26, 8, 3, 6)                      # gate tower
+    s.plat(32, 10, 4, 4)
+    s.put(32, 9, '#'); s.put(35, 9, '#')     # battlements
+    s.put(38, 14, 'K')
+    s.lava(41, 60)
+    for (x, y, w) in ((43, 12, 2), (47, 10, 2), (51, 12, 2), (55, 10, 2), (59, 13, 2)):
+        s.plat(x, y, w)
+    s.ground(61, 127)
+    s.put(64, 14, 'K')
+    s.truss(69, 6, 13)
+    s.plat(70, 6, 12, 8)                     # the keep
+    for x in (71, 74, 77, 80):
+        s.put(x, 5, '#')
+    s.lava(90, 93, 14)
+    s.put(100, 13, 'S')
+    s.plat(103, 4, 6)
+    s.flag(118, 6, 13)
+    s.start = (2, 13)
+    return s
+
+
+# ---------------------------------------------------------------- the map select screen (1988 home computer look)
+MENU_BASE = 96
+
+
+class Canvas:
+    def __init__(self, w, h, c=0):
+        self.w, self.h = w, h
+        self.p = [[c] * w for _ in range(h)]
+
+    def rect(self, x0, y0, x1, y1, c):           # inclusive-exclusive
+        for y in range(max(0, y0), min(self.h, y1)):
+            for x in range(max(0, x0), min(self.w, x1)):
+                self.p[y][x] = c
+
+    def text(self, x, y, msg, c):
+        for ch in msg:
+            g = F.get(ch)
+            if g:
+                for gy, row in enumerate(g):
+                    for gx, v in enumerate(row):
+                        if v == '#':
+                            self.p[y + gy][x + gx] = c
+            x += 6
+
+    def big_digit(self, x, y, ch, c):            # a glyph drawn 2x
+        for gy, row in enumerate(F[ch]):
+            for gx, v in enumerate(row):
+                if v == '#':
+                    self.rect(x + gx * 2, y + gy * 2, x + gx * 2 + 2, y + gy * 2 + 2, c)
+
+
+def draw_avatar(cv, ox, oy):
+    """A big front-facing blocky figure: square head with a smile, wide torso, arms with claw hands, legs."""
+    cv.rect(ox + 16, oy, ox + 36, oy + 19, 0)                  # head
+    cv.rect(ox + 22, oy + 6, ox + 24, oy + 10, 3)              # eyes
+    cv.rect(ox + 29, oy + 6, ox + 31, oy + 10, 3)
+    for (x, y) in ((20, 12), (21, 13), (22, 14), (23, 14), (24, 14), (25, 14), (26, 14), (27, 14), (28, 14),
+                   (29, 14), (30, 13), (31, 12)):
+        cv.p[oy + y][ox + x] = 3                               # smile
+    cv.rect(ox + 22, oy + 19, ox + 30, oy + 21, 0)             # neck
+    cv.rect(ox + 10, oy + 21, ox + 42, oy + 54, 1)             # torso
+    cv.rect(ox + 10, oy + 50, ox + 42, oy + 54, 0)             # shirt hem
+    cv.rect(ox + 1, oy + 21, ox + 10, oy + 50, 3)              # arms
+    cv.rect(ox + 42, oy + 21, ox + 51, oy + 50, 3)
+    for hx in (ox + 1, ox + 42):                               # claw hands
+        cv.rect(hx + 1, oy + 51, hx + 8, oy + 53, 0)
+        cv.rect(hx + 1, oy + 53, hx + 3, oy + 57, 0)
+        cv.rect(hx + 6, oy + 53, hx + 8, oy + 57, 0)
+    cv.rect(ox + 10, oy + 54, ox + 42, oy + 92, 0)             # legs
+    cv.rect(ox + 25, oy + 60, ox + 27, oy + 92, 2)             # the gap between them
+
+
+def draw_icon(cv, x0, y0, kind):
+    """A 32x24 picture of a map."""
+    cv.rect(x0 - 1, y0 - 1, x0 + 33, y0 + 25, 3)
+    cv.rect(x0, y0, x0 + 32, y0 + 24, 0)
+
+    def bricks(x, y, w, h):
+        cv.rect(x0 + x, y0 + y, x0 + x + w, y0 + y + h, 1)
+        cv.rect(x0 + x, y0 + y, x0 + x + w, y0 + y + 1, 2)
+        for sx in range(x + 1, x + w - 1, 3):
+            cv.p[y0 + y - 1][x0 + sx] = 2
+        for yy in range(y + 3, y + h, 3):
+            cv.rect(x0 + x, y0 + yy, x0 + x + w, y0 + yy + 1, 2)
+
+    def lava(x, y, w):
+        cv.rect(x0 + x, y0 + y, x0 + x + w, y0 + 24, 3)
+        for xx in range(x, x + w, 4):
+            cv.p[y0 + y - 1][x0 + xx + 1] = 3
+
+    def cloud(x, y):
+        cv.rect(x0 + x, y0 + y + 1, x0 + x + 8, y0 + y + 3, 1)
+        cv.rect(x0 + x + 2, y0 + y, x0 + x + 6, y0 + y + 1, 1)
+
+    if kind == 0:      # plaza: ground, steps, a cloud
+        cloud(3, 3); cloud(20, 5)
+        bricks(0, 18, 32, 6)
+        bricks(8, 13, 6, 3)
+        bricks(16, 9, 8, 3)
+    elif kind == 1:    # sky obby: blocks over lava
+        cloud(18, 2)
+        lava(0, 20, 32)
+        bricks(1, 15, 6, 3)
+        bricks(11, 12, 4, 3)
+        bricks(19, 9, 4, 3)
+        bricks(27, 13, 5, 3)
+    elif kind == 2:    # truss towers
+        lava(0, 21, 32)
+        for tx in (6, 22):
+            for yy in range(5, 21):
+                cv.p[y0 + yy][x0 + tx] = 2
+                cv.p[y0 + yy][x0 + tx + 3] = 2
+                if yy % 3 == 0:
+                    cv.rect(x0 + tx, y0 + yy, x0 + tx + 4, y0 + yy + 1, 2)
+        bricks(10, 5, 8, 3)
+        bricks(26, 5, 6, 3)
+        bricks(0, 18, 6, 3)
+    else:              # castle
+        bricks(0, 19, 32, 5)
+        bricks(8, 8, 16, 11)
+        for cx in range(8, 24, 4):
+            cv.rect(x0 + cx, y0 + 6, x0 + cx + 2, y0 + 8, 1)
+        cv.rect(x0 + 14, y0 + 13, x0 + 18, y0 + 19, 3)           # gate
+        cv.rect(x0 + 16, y0 + 1, x0 + 17, y0 + 6, 3)             # flag pole
+        cv.rect(x0 + 17, y0 + 1, x0 + 21, y0 + 3, 3)             # flag
+
+
+PANELS = []   # (x, y) of each panel's top-left, pixels
+
+
+def menu_screen():
+    cv = Canvas(160, 144, 2)
+    cv.rect(0, 0, 160, 16, 3)                                    # top bar
+    cv.text((160 - 12 * 6) // 2 + 1, 5, 'CHOOSE A MAP', 0)
+    cv.rect(0, 128, 160, 144, 0)                                 # bottom: the map's name goes here
+    cv.rect(0, 126, 160, 128, 3)
+    draw_avatar(cv, 6, 28)
+    # the 2x2 grid of numbered panels, lines between them
+    gx, gy, pw, ph = 64, 16, 48, 55
+    cv.rect(gx - 2, gy, gx, gy + 2 * ph, 1)
+    for i in range(4):
+        x, y = gx + (i % 2) * pw, gy + (i // 2) * ph
+        PANELS.append((x, y))
+        cv.rect(x + pw - 1, y, x + pw, y + ph, 1)
+        cv.rect(x, y + ph - 1, x + pw, y + ph, 1)
+        draw_icon(cv, x + 8, y + 6, i)
+        cv.big_digit(x + 19, y + 35, str(i + 1), 0)
+    # cut into tiles, sharing identical ones
+    index, tiles, tmap = {}, [], []
+    for ty in range(18):
+        for tx in range(20):
+            rows = tuple(''.join(str(cv.p[ty * 8 + y][tx * 8 + x]) for x in range(8)) for y in range(8))
+            if rows not in index:
+                index[rows] = MENU_BASE + len(tiles)
+                tiles.append(rows)
+            tmap.append(index[rows])
+    assert len(tiles) <= 256 - MENU_BASE, 'menu needs %d tiles' % len(tiles)
+    return tiles, tmap
+
+
 def c_array(name, data, per_line=16):
     lines = []
     for i in range(0, len(data), per_line):
@@ -340,12 +551,25 @@ def main():
             spr += tile_bytes(t)
     for t in DEBRIS:
         spr += tile_bytes(t)
+    for t in (CURSOR, CHECK):
+        spr += tile_bytes(t)
     out.append('#define SPR_DEBRIS %d' % (len(FRAMES) * 6))
+    out.append('#define SPR_CURSOR %d' % (len(FRAMES) * 6 + 4))
+    out.append('#define SPR_CHECK %d' % (len(FRAMES) * 6 + 5))
     out.append(c_array('sprite_tiles', spr))
     out.append('#define SPRITE_TILE_COUNT %d' % (len(spr) // 16))
     out.append('#define MAP_W %d' % MW)
     out.append('#define MAP_H %d' % MH)
-    stages = [stage1(), stage2()]
+    stages = [stage1(), stage2(), stage3(), stage4()]
+    mtiles, mmap = menu_screen()
+    mt = []
+    for t in mtiles:
+        mt += tile_bytes(list(t))
+    out.append('#define MENU_BASE %d' % MENU_BASE)
+    out.append('#define MENU_TILE_COUNT %d' % len(mtiles))
+    out.append(c_array('menu_tiles', mt))
+    out.append(c_array('menu_map', mmap, 20))
+    out.append('const uint8_t panel_xy[8] = { %s };' % ', '.join('%d, %d' % p for p in PANELS))
     for i, s in enumerate(stages):
         out.append(c_array('stage%d_map' % i, s.tiles()))
     out.append('const uint8_t * const stage_maps[%d] = { %s };' % (len(stages), ', '.join('stage%d_map' % i for i in range(len(stages)))))
@@ -354,10 +578,7 @@ def main():
     out.append('#define STAGE_COUNT %d' % len(stages))
     open(OUT, 'w').write('\n'.join(out) + '\n')
     # a text preview of the figure frames, for checking by eye
-    for i, f in enumerate(FRAMES[5:8]):
-        print('frame', i)
-        for row in f:
-            print(''.join(' .o#'[c] for c in row))
+    print('menu tiles', len(mtiles))
 
 
 if __name__ == '__main__':
