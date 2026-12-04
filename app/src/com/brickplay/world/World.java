@@ -17,4 +17,6 @@ public final class World {
     public float ambientR = 0.5f, ambientG = 0.5f, ambientB = 0.5f;
     public int skippedMeshes;
     public int skippedTerrain;
+    /** Non-collidable parts that scripts listen to with Touched; tested against the character by volume. */
+    public final List<Part> watched = new ArrayList<Part>();
 }

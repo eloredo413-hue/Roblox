@@ -23,10 +23,10 @@ echo "== resources"
 
 echo "== java"
 find app/src "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
-javac -encoding UTF-8 --release 8 -nowarn -Xlint:none -classpath "$PLATFORM" -d "$OUT/classes" @"$OUT/sources.txt"
+javac -encoding UTF-8 --release 8 -nowarn -Xlint:none -classpath "$PLATFORM:app/libs/luaj-jse-3.0.1.jar" -d "$OUT/classes" @"$OUT/sources.txt"
 
 echo "== dex"
-"$BT/d8" --release --min-api $MIN_SDK --lib "$PLATFORM" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+"$BT/d8" --release --min-api $MIN_SDK --lib "$PLATFORM" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class') app/libs/luaj-jse-3.0.1.jar
 
 echo "== package"
 cp "$OUT/unsigned.apk" "$OUT/with-dex.apk"

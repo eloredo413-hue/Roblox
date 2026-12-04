@@ -8,12 +8,23 @@ import java.util.Locale;
 /** Turns an Instance tree into a World of Parts. */
 public final class WorldBuilder {
     private final boolean classicStuds;
+    /** When scripts run for real, kill bricks are left to them instead of guessed from names and script text. */
+    private final boolean guessKill;
     private final World world = new World();
 
-    public WorldBuilder(boolean classicStuds) { this.classicStuds = classicStuds; }
+    public WorldBuilder(boolean classicStuds, boolean guessKill) { this.classicStuds = classicStuds; this.guessKill = guessKill; }
 
-    public static World build(Instance root, boolean classicStuds) {
-        return new WorldBuilder(classicStuds).run(root);
+    public static World build(Instance root, boolean classicStuds) { return build(root, classicStuds, true); }
+
+    public static World build(Instance root, boolean classicStuds, boolean guessKill) {
+        return new WorldBuilder(classicStuds, guessKill).run(root);
+    }
+
+    /** Builds one part from an instance (used for parts made or changed by scripts). Null if it can't be a part. */
+    public static Part makePart(Instance in, boolean classicStuds) {
+        WorldBuilder b = new WorldBuilder(classicStuds, false);
+        b.addPart(in, true);
+        return b.world.parts.isEmpty() ? null : b.world.parts.get(0);
     }
 
     private World run(Instance root) {
@@ -26,6 +37,15 @@ public final class WorldBuilder {
         for (Instance c : root.children) if (c.className.equals("Lighting")) lighting(c);
         chooseSpawn();
         return world;
+    }
+
+    /** Re-read the Lighting service (scripts changing the time of day or fog). */
+    public static void applyLighting(World w, Instance l) {
+        WorldBuilder b = new WorldBuilder(false, false);
+        b.lighting(l);
+        w.daylight = b.world.daylight;
+        w.fogEnd = b.world.fogEnd; w.fogStart = b.world.fogStart; w.fogColor = b.world.fogColor;
+        w.ambientR = b.world.ambientR; w.ambientG = b.world.ambientG; w.ambientB = b.world.ambientB;
     }
 
     private void lighting(Instance l) {
@@ -70,7 +90,7 @@ public final class WorldBuilder {
             String cls = c.className;
             if (cls.equals("Camera") || cls.equals("Tool") || cls.equals("HopperBin")) continue;
             if (cls.equals("Terrain")) { world.skippedTerrain++; continue; }
-            if (isPart(cls)) addPart(c);
+            if (isPart(cls)) addPart(c, false);
             walk(c);
         }
     }
@@ -83,8 +103,9 @@ public final class WorldBuilder {
                 || cls.equals("IntersectOperation") || cls.equals("BasePart") || cls.equals("FormFactorPart");
     }
 
-    private void addPart(Instance in) {
+    private void addPart(Instance in, boolean keepAlways) {
         Part p = new Part();
+        p.src = in;
         p.name = in.name();
         Object cfo = in.getAny("CFrame", "CoordinateFrame");
         if (cfo instanceof Values.CFrame) {
@@ -163,16 +184,17 @@ public final class WorldBuilder {
             } else if (c.className.equals("Decal") || c.className.equals("Texture")) {
                 // image assets need the internet; ignore
             } else if (c.className.equals("Script") || c.className.equals("LocalScript")) {
-                if (!c.getBool("Disabled", false) && looksLikeKillScript(c.getString("Source"))) p.kill = true;
+                if (guessKill && !c.getBool("Disabled", false) && looksLikeKillScript(c.getString("Source"))) p.kill = true;
             }
         }
         if (cls.equals("MeshPart")) world.skippedMeshes++;
 
         String lname = p.name.toLowerCase(Locale.US);
-        if (lname.contains("kill") || lname.contains("lava")) p.kill = true;
+        if (guessKill && (lname.contains("kill") || lname.contains("lava"))) p.kill = true;
         if (cls.equals("SpawnLocation")) p.spawn = in.getBool("Enabled", true);
         p.visible = p.alpha > 0.02f;
-        if (!p.visible && !p.canCollide && !p.kill && !p.spawn) return;
+        if (!keepAlways && !p.visible && !p.canCollide && !p.kill && !p.spawn && !hasScript(in)) return;
+        p.index = world.parts.size();
         world.parts.add(p);
     }
 
@@ -204,6 +226,11 @@ public final class WorldBuilder {
         p.vsy = clampSize(p.sy * Math.abs(sy));
         p.vsz = clampSize(p.sz * Math.abs(sz));
         if (vs != Part.BLOCK) { for (int i = 0; i < 6; i++) p.surfaces[i] = Part.SURF_SMOOTH; }
+    }
+
+    private static boolean hasScript(Instance in) {
+        for (Instance c : in.children) if (c.className.equals("Script") || c.className.equals("LocalScript")) return true;
+        return false;
     }
 
     static boolean looksLikeKillScript(String src) {

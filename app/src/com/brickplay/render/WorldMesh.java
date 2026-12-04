@@ -36,15 +36,20 @@ public final class WorldMesh {
     public final List<Batch> opaque = new ArrayList<Batch>();
     public final List<Batch> transparent = new ArrayList<Batch>();
     public int totalVerts;
+    /** Per part: batch, first vertex, vertex count (repeated), so a part can be blanked out when it becomes dynamic. */
+    public final HashMap<Part, ArrayList<Object>> ranges = new HashMap<Part, ArrayList<Object>>();
+    private boolean recordRanges = true;
 
     /** CPU-side build; safe to call off the GL thread. */
-    public static WorldMesh build(List<Part> parts) {
-        WorldMesh m = new WorldMesh();
+    public static WorldMesh build(List<Part> parts) { return buildInto(new WorldMesh(), parts); }
+
+    private static WorldMesh buildInto(WorldMesh m, List<Part> parts) {
         HashMap<Long, Batch> open = new HashMap<Long, Batch>();
         float[] w = new float[3];
         for (Part p : parts) {
-            if (!p.visible) continue;
+            if (!p.visible || p.dynamic || p.removed) continue;
             Shapes s = Shapes.get(p.visualShape, false);
+            ArrayList<Object> rl = m.recordRanges ? new ArrayList<Object>() : null;
             int matTex = Materials.texture(p.material);
             boolean unlit = p.material == Materials.NEON;
             float alpha = p.alpha;
@@ -69,7 +74,7 @@ public final class WorldMesh {
                 if (b == null || b.verts + 3 > MAX_VERTS) {
                     b = new Batch();
                     b.tex = tex; b.transparent = transp; b.unlit = unlit;
-                    b.data = ByteBuffer.allocateDirect(MAX_VERTS * STRIDE).order(ByteOrder.nativeOrder());
+                    b.data = ByteBuffer.allocateDirect((m.recordRanges ? MAX_VERTS : s.triCount * 3) * STRIDE).order(ByteOrder.nativeOrder());
                     open.put(key, b);
                     (transp ? m.transparent : m.opaque).add(b);
                 }
@@ -106,13 +111,57 @@ public final class WorldMesh {
                     if (w[1] < b.minY) b.minY = w[1]; if (w[1] > b.maxY) b.maxY = w[1];
                     if (w[2] < b.minZ) b.minZ = w[2]; if (w[2] > b.maxZ) b.maxZ = w[2];
                 }
+                if (rl != null) {
+                    int n = rl.size();
+                    if (n >= 3 && rl.get(n - 3) == b && (Integer) rl.get(n - 2) + (Integer) rl.get(n - 1) == b.verts) rl.set(n - 1, (Integer) rl.get(n - 1) + 3);
+                    else { rl.add(b); rl.add(b.verts); rl.add(3); }
+                }
                 b.verts += 3;
                 m.totalVerts += 3;
             }
+            if (rl != null && !rl.isEmpty()) m.ranges.put(p, rl);
         }
         for (Batch b : m.opaque) finish(b);
         for (Batch b : m.transparent) finish(b);
         return m;
+    }
+
+    /**
+     * A small mesh of one part in its own local space (centre at the origin, no rotation), drawn with a model matrix.
+     * Used for parts that scripts move or change.
+     */
+    public static WorldMesh buildLocal(Part src) {
+        Part p = new Part();
+        p.copyLook(src);
+        p.px = p.py = p.pz = 0;
+        ArrayList<Part> one = new ArrayList<Part>(1);
+        one.add(p);
+        WorldMesh m = new WorldMesh();
+        m.recordRanges = false;
+        return buildInto(m, one);
+    }
+
+    /** GL thread: overwrite a static part's vertices with degenerate triangles so it disappears from the baked mesh. */
+    public void hide(Part p) {
+        ArrayList<Object> rl = ranges.remove(p);
+        if (rl == null) return;
+        for (int i = 0; i < rl.size(); i += 3) {
+            Batch b = (Batch) rl.get(i);
+            int first = (Integer) rl.get(i + 1), n = (Integer) rl.get(i + 2);
+            if (b.data != null) for (int k = first * STRIDE; k < (first + n) * STRIDE; k++) b.data.put(k, (byte) 0);
+            if (b.vbo == 0) continue;
+            ByteBuffer zero = ByteBuffer.allocateDirect(n * STRIDE).order(ByteOrder.nativeOrder());
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, b.vbo);
+            GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, first * STRIDE, n * STRIDE, zero);
+        }
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+    }
+
+    /** GL thread: free the buffers of a per-part mesh. */
+    public void release() {
+        int[] id = new int[1];
+        for (Batch b : opaque) if (b.vbo != 0) { id[0] = b.vbo; GLES20.glDeleteBuffers(1, id, 0); b.vbo = 0; }
+        for (Batch b : transparent) if (b.vbo != 0) { id[0] = b.vbo; GLES20.glDeleteBuffers(1, id, 0); b.vbo = 0; }
     }
 
     private static void finish(Batch b) {
@@ -159,14 +208,21 @@ public final class WorldMesh {
         GLES20.glVertexAttribPointer(3, 2, GLES20.GL_FLOAT, false, STRIDE, 20);
     }
 
-    public int draw(List<Batch> list, Frustum fr, int[] texIds, int uUnlit, float camX, float camY, float camZ) {
+    /** Plastic shine per texture: smooth plastic is glossy, rough materials barely shine. */
+    public static final float[] SHINE = { 1.0f, 0.9f, 0.6f, 0.3f, 0.12f, 0.12f, 0.08f, 1.3f, 0.7f, 0.3f };
+
+    public int draw(List<Batch> list, Frustum fr, int[] texIds, int uUnlit, int uShine, float camX, float camY, float camZ) {
         int drawn = 0;
         int lastTex = -1;
         int lastUnlit = -1;
         if (list == transparent) sortBackToFront(list, camX, camY, camZ);
         for (Batch b : list) {
-            if (!fr.visible(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ)) continue;
-            if (b.tex != lastTex) { GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[b.tex]); lastTex = b.tex; }
+            if (fr != null && !fr.visible(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ)) continue;
+            if (b.tex != lastTex) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[b.tex]);
+                GLES20.glUniform1f(uShine, SHINE[b.tex]);
+                lastTex = b.tex;
+            }
             int ul = b.unlit ? 1 : 0;
             if (ul != lastUnlit) { GLES20.glUniform1f(uUnlit, ul); lastUnlit = ul; }
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, b.vbo);

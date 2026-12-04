@@ -20,12 +20,14 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
+import com.brickplay.game.Character;
 import com.brickplay.game.GameRenderer;
 import com.brickplay.game.Input;
 import com.brickplay.io.Instance;
 import com.brickplay.io.PlaceLoader;
 import com.brickplay.render.ShadowVolumes;
 import com.brickplay.render.WorldMesh;
+import com.brickplay.script.ScriptEngine;
 import com.brickplay.world.CollisionWorld;
 import com.brickplay.world.World;
 import com.brickplay.world.WorldBuilder;
@@ -33,7 +35,7 @@ import com.brickplay.world.WorldBuilder;
 import java.io.InputStream;
 
 /** Loads a place in the background, then runs it full screen. */
-public final class GameActivity extends Activity implements GameRenderer.Listener, ControlsView.HudListener {
+public final class GameActivity extends Activity implements GameRenderer.Listener, ControlsView.HudListener, ScriptEngine.Host {
     public static final String EXTRA_ASSET = "asset";
     public static final String EXTRA_TITLE = "title";
 
@@ -45,6 +47,8 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
     private final Input input = new Input();
     private boolean showFps;
     private boolean shadowsOn;
+    private boolean scriptsOn;
+    private ScriptEngine engine;
     static final float[] SUN = sun();
 
     private static float[] sun() {
@@ -75,11 +79,18 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
         final boolean studs = prefs.getBoolean(MainActivity.PREF_STUDS, true);
         shadowsOn = prefs.getBoolean(MainActivity.PREF_SHADOWS, true);
         showFps = prefs.getBoolean(MainActivity.PREF_FPS, false);
+        scriptsOn = prefs.getBoolean(MainActivity.PREF_SCRIPTS, true);
         final Intent intent = getIntent();
         new Thread(new Runnable() {
             @Override
             public void run() { load(intent, studs); }
         }, "place-loader").start();
+    }
+
+    /** head/arms, torso, legs BrickColor numbers chosen on the Avatar screen. */
+    private int[] avatarBrickColors() {
+        SharedPreferences p = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+        return new int[] { p.getInt(MainActivity.PREF_HEAD, 24), p.getInt(MainActivity.PREF_TORSO, 23), p.getInt(MainActivity.PREF_LEGS, 119) };
     }
 
     private void load(Intent intent, boolean studs) {
@@ -97,11 +108,26 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
             Instance tree = PlaceLoader.parse(data);
             data = null;
             setLoading("Building bricks…");
-            final World world = WorldBuilder.build(tree, studs);
-            tree = null;
+            final World world = WorldBuilder.build(tree, studs, !scriptsOn);
             if (world.parts.isEmpty()) throw new IllegalStateException("This place has no parts in its Workspace.");
             setLoading("Building collision (" + world.parts.size() + " parts)…");
             final CollisionWorld col = new CollisionWorld(world.parts);
+            final Character player = new Character(world, col);
+            int[] bc = avatarBrickColors();
+            ScriptEngine.LIMB_COLORS = new int[] { bc[1], bc[0], bc[0], bc[2], bc[2], bc[0], 194 };
+            for (int i = 0; i < 6; i++) {
+                int rgb = com.brickplay.world.BrickColors.rgb(ScriptEngine.LIMB_COLORS[i]);
+                player.colors[i][0] = ((rgb >> 16) & 255) / 255f;
+                player.colors[i][1] = ((rgb >> 8) & 255) / 255f;
+                player.colors[i][2] = (rgb & 255) / 255f;
+            }
+            ScriptEngine se = null;
+            if (scriptsOn) {
+                setLoading("Starting scripts…");
+                se = new ScriptEngine(tree, world, col, player, studs, this);
+            }
+            final ScriptEngine scripts = se;
+            tree = null;
             setLoading("Building meshes…");
             final WorldMesh mesh = WorldMesh.build(world.parts);
             ShadowVolumes sv = null;
@@ -113,7 +139,7 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
             System.gc();
             runOnUiThread(new Runnable() {
                 @Override
-                public void run() { start(world, col, mesh, shadows); }
+                public void run() { start(world, col, mesh, shadows, player, scripts); }
             });
         } catch (final Throwable t) {
             runOnUiThread(new Runnable() {
@@ -130,15 +156,21 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
         });
     }
 
-    private void start(World world, CollisionWorld col, WorldMesh mesh, ShadowVolumes shadows) {
+    private void start(World world, CollisionWorld col, WorldMesh mesh, ShadowVolumes shadows, Character player, ScriptEngine scripts) {
         if (destroyed) return;
+        engine = scripts;
         gl = new GLSurfaceView(this);
         gl.setEGLContextClientVersion(2);
         gl.setEGLConfigChooser(new StencilConfigChooser(shadows != null));
         if (Build.VERSION.SDK_INT >= 11) gl.setPreserveEGLContextOnPause(true);
-        renderer = new GameRenderer(world, col, mesh, shadows, input, this);
+        renderer = new GameRenderer(world, col, mesh, shadows, player, scripts, input, this);
         gl.setRenderer(renderer);
         controls = new ControlsView(this, input, this);
+        controls.engine = scripts;
+        synchronized (pendingOutput) {
+            for (String[] o : pendingOutput) controls.output(o[0], Integer.parseInt(o[1]));
+            pendingOutput.clear();
+        }
         root.removeAllViews();
         root.addView(gl, new FrameLayout.LayoutParams(-1, -1));
         root.addView(controls, new FrameLayout.LayoutParams(-1, -1));
@@ -220,7 +252,11 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
 
     private void sendChat(String msg) {
         if (msg == null) return;
-        String m = msg.trim();
+        final String m = msg.trim();
+        if (m.equalsIgnoreCase("/output") || m.equalsIgnoreCase("/console")) {
+            if (controls != null) controls.toggleOutput();
+            return;
+        }
         if (m.equalsIgnoreCase("/reset") || m.equalsIgnoreCase(";re")) {
             if (gl != null) gl.queueEvent(new Runnable() {
                 @Override
@@ -229,6 +265,39 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
             return;
         }
         if (controls != null) controls.say(m);
+        if (engine != null && gl != null && m.length() > 0) gl.queueEvent(new Runnable() {
+            @Override
+            public void run() { engine.chatted(m); }
+        });
+    }
+
+    // ------------------------------------------------------------------ ScriptEngine.Host (called on the GL thread)
+
+    private final java.util.ArrayList<String[]> pendingOutput = new java.util.ArrayList<String[]>();
+
+    @Override
+    public void output(final String text, final int kind) {
+        android.util.Log.println(kind == 2 ? android.util.Log.ERROR : android.util.Log.INFO, "BrickPlay-Lua", text);
+        ControlsView c = controls;
+        if (c == null) {
+            synchronized (pendingOutput) { pendingOutput.add(new String[] { text, String.valueOf(kind) }); }
+            return;
+        }
+        c.output(text, kind);
+    }
+
+    @Override
+    public void messages(String message, String hint) {
+        ControlsView c = controls;
+        if (c != null) c.setMessages(message, hint);
+    }
+
+    @Override
+    public void say(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() { if (controls != null) controls.say(text); }
+        });
     }
 
     @Override

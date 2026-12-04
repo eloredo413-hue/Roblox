@@ -11,6 +11,11 @@ public final class Instance {
     public final List<Instance> children = new ArrayList<Instance>();
     public final HashMap<String, Object> props = new HashMap<String, Object>();
 
+    /** Script runtime bookkeeping (Lua signals by event name, destroyed flag). */
+    public HashMap<String, Object> signals;
+    public boolean locked;
+    public boolean started;
+
     public Instance(String className) { this.className = className; }
 
     public String name() {

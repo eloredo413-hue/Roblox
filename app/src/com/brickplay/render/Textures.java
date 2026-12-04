@@ -69,41 +69,58 @@ public final class Textures {
         return 0xFF000000 | (g << 16) | (g << 8) | g;
     }
 
+    /** Smooth plastic: perfectly even, the shine comes from the shader. */
     private static int[] smooth() {
         int n = 32;
         int[] p = new int[n * n];
-        Random r = new Random(7);
-        for (int i = 0; i < p.length; i++) p[i] = grey(0.985f + r.nextFloat() * 0.03f);
+        for (int i = 0; i < p.length; i++) p[i] = grey(1f);
         return p;
     }
 
-    /** One stud (or inlet socket) per tile, lit from the upper left. */
+    /**
+     * One stud per tile: a raised rounded square with a bevelled edge, lit from the upper left, casting a soft
+     * shadow to the lower right. The inlet is the same shape pressed in.
+     */
     private static int[] studs(boolean inlet) {
         int n = 64;
         int[] p = new int[n * n];
-        float c = (n - 1) / 2f, rad = n * 0.30f;
+        float c = (n - 1) / 2f, half = n * 0.30f, corner = n * 0.11f, bevel = n * 0.075f;
+        float lx = -0.7071f, ly = -0.7071f; // towards the light, in image coordinates
         for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++) {
-                float dx = x - c, dy = y - c;
-                float d = (float) Math.sqrt(dx * dx + dy * dy);
                 float v = 1f;
-                // faint tile seam
-                if (x == 0 || y == 0) v = 0.93f;
-                if (x == n - 1 || y == n - 1) v = 1.04f;
-                if (d < rad + 2.5f) {
-                    float light = -(dx + dy) / (d + 0.001f) * 0.7071f; // +1 towards the light
-                    if (!inlet) {
-                        if (d > rad - 1.5f) v = 1f + 0.22f * light;           // rim
-                        else v = 1.06f - 0.05f * (d / rad);                    // cap
-                        if (d >= rad && light < 0) v = 1f + 0.35f * light * (1f - (d - rad) / 2.5f); // cast shadow
-                    } else {
-                        if (d > rad - 1.5f && d < rad + 1.5f) v = 1f - 0.22f * light; // rim
-                        else if (d <= rad - 1.5f) v = 0.86f + 0.08f * (dy / rad);     // hollow
+                // faint seam between tiles
+                if (x == 0 || y == 0) v = 0.95f;
+                if (x == n - 1 || y == n - 1) v = 1.03f;
+                float d = roundRect(x - c, y - c, half, corner);
+                // outward direction of the edge (gradient of the distance), by central differences
+                float gx = roundRect(x - c + 0.5f, y - c, half, corner) - roundRect(x - c - 0.5f, y - c, half, corner);
+                float gy = roundRect(x - c, y - c + 0.5f, half, corner) - roundRect(x - c, y - c - 0.5f, half, corner);
+                float gl = (float) Math.sqrt(gx * gx + gy * gy) + 1e-4f;
+                float facing = (gx * lx + gy * ly) / gl; // +1 where the edge faces the light
+                if (!inlet) {
+                    if (d < -bevel) v = 1.05f - 0.04f * ((y - c) / half);                 // flat top, slight gradient
+                    else if (d < 0) v = 1.02f + 0.24f * facing;                           // bevel
+                    else if (d < 4f) {                                                    // soft cast shadow
+                        float sd = roundRect(x - c - 2.2f, y - c - 2.2f, half, corner);
+                        if (sd < 0) v -= 0.16f * (1f - d / 4f);
                     }
+                    if (d >= -1f && d < 0.6f) v -= 0.05f;                                 // crisp outline
+                } else {
+                    if (d < -bevel) v = 0.88f + 0.04f * ((y - c) / half);                 // hollow
+                    else if (d < 0) v = 0.98f - 0.22f * facing;                           // inner wall
+                    if (d >= -1f && d < 0.6f) v -= 0.05f;
                 }
                 p[y * n + x] = grey(v);
             }
         return p;
+    }
+
+    /** Signed distance to a rounded square centred on the origin. */
+    private static float roundRect(float x, float y, float half, float r) {
+        float qx = Math.abs(x) - (half - r), qy = Math.abs(y) - (half - r);
+        float ox = Math.max(qx, 0), oy = Math.max(qy, 0);
+        return (float) Math.sqrt(ox * ox + oy * oy) + Math.min(Math.max(qx, qy), 0) - r;
     }
 
     private static float noise(float x, float y, int seed, int period) {

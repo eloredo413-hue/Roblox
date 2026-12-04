@@ -27,6 +27,59 @@ public final class Part {
     public boolean spawn;
     public boolean truss;
 
+    // ---- live state, used when scripts run
+    /** The place-file object this part was made from (for scripts). */
+    public Object src;
+    /** Index in World.parts. */
+    public int index;
+    /** Moved or changed at run time: drawn and collided on its own instead of from the baked static meshes. */
+    public boolean dynamic;
+    /** Destroyed or taken out of the Workspace. */
+    public boolean removed;
+    /** Bumped when anything other than the position/rotation changes, so the GPU copy is rebuilt. */
+    public int look;
+    /** GL thread bookkeeping for dynamic parts. */
+    public int glLook = -1;
+    public Object gl;
+    /** Has Touched listeners (non-collidable parts are then tested by volume). */
+    public boolean touchWatch;
+    /** Velocity: moves the character standing on it (classic conveyors) and moves unanchored script parts. */
+    public float velX, velY, velZ;
+    public boolean resting;
+    /** Transform at the start of the frame, for carrying the character on moving parts. */
+    public final float[] prev = new float[12];
+
+    public void savePrev() {
+        prev[0] = px; prev[1] = py; prev[2] = pz;
+        System.arraycopy(rot, 0, prev, 3, 9);
+    }
+
+    /** World point -> local (unscaled) coordinates using the saved previous transform. */
+    public void prevToLocal(float x, float y, float z, float[] out) {
+        float dx = x - prev[0], dy = y - prev[1], dz = z - prev[2];
+        out[0] = prev[3] * dx + prev[6] * dy + prev[9] * dz;
+        out[1] = prev[4] * dx + prev[7] * dy + prev[10] * dz;
+        out[2] = prev[5] * dx + prev[8] * dy + prev[11] * dz;
+    }
+
+    public boolean movedSincePrev() {
+        if (prev[0] != px || prev[1] != py || prev[2] != pz) return true;
+        for (int i = 0; i < 9; i++) if (prev[3 + i] != rot[i]) return true;
+        return false;
+    }
+
+    /** Copy everything that describes the part's look and shape from another (freshly built) part. */
+    public void copyLook(Part o) {
+        name = o.name; shape = o.shape; visualShape = o.visualShape;
+        sx = o.sx; sy = o.sy; sz = o.sz; vsx = o.vsx; vsy = o.vsy; vsz = o.vsz;
+        r = o.r; g = o.g; b = o.b; alpha = o.alpha; material = o.material;
+        System.arraycopy(o.surfaces, 0, surfaces, 0, 6);
+        canCollide = o.canCollide; anchored = o.anchored; visible = o.visible; kill = o.kill; spawn = o.spawn; truss = o.truss;
+        look++;
+    }
+
+    public float radius() { return 0.5f * (float) Math.sqrt(vsx * vsx + vsy * vsy + vsz * vsz); }
+
     /** Transform a local point (in studs, relative to the part centre) to world space. */
     public void toWorld(float lx, float ly, float lz, float[] out, int o) {
         out[o] = px + rot[0] * lx + rot[1] * ly + rot[2] * lz;

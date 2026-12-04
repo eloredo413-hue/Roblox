@@ -14,14 +14,15 @@ import android.view.MotionEvent;
 import android.view.View;
 
 import com.brickplay.game.Input;
+import com.brickplay.script.ScriptEngine;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * In-game HUD in a classic early-2010s phone layout, drawn from scratch:
+ * In-game HUD in the early-2010s phone layout, all drawn in code:
  * Leave / Chat buttons top-left, health bar bottom-centre, thumbstick bottom-left, jump button bottom-right,
- * a slide-up "leave?" box, and speech bubbles over the player's head.
+ * leaderboard top-right, script Messages and Hints, a slide-up "leave?" box, speech bubbles and an output console.
  */
 public final class ControlsView extends View {
     public interface HudListener {
@@ -33,11 +34,16 @@ public final class ControlsView extends View {
     private final HudListener listener;
     private final float dp;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Typeface bold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
+    public ScriptEngine engine;
 
     // touch state
     private int joyId = -1, jumpId = -1, camA = -1, camB = -1, buttonId = -1;
     private float joyX, joyY;
     private float lastAx, lastAy, lastBx, lastBy;
+    private float downX, downY;
+    private long downTime;
+    private boolean camMoved;
     private int pressedButton = 0; // 1 leave, 2 chat, 3 cancel, 4 confirm
 
     // layout
@@ -52,6 +58,7 @@ public final class ControlsView extends View {
     private long hurtStart = -100000;
     public String status = "";
     public String note = "";
+    private volatile String message, hint;
 
     // leave dialog
     private boolean dialogOpen;
@@ -61,23 +68,30 @@ public final class ControlsView extends View {
     private static final class Bubble { String text; long expires; }
     private final List<Bubble> bubbles = new ArrayList<Bubble>();
 
+    // output console
+    private final List<String[]> outputLines = new ArrayList<String[]>();
+    private boolean showOutput;
+    private long lastErrorFlash = -100000;
+    private String lastError;
+
     public ControlsView(Context ctx, Input input, HudListener listener) {
         super(ctx);
         this.input = input;
         this.listener = listener;
         dp = ctx.getResources().getDisplayMetrics().density;
-        text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        text.setTypeface(bold);
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
-        float bw = 62 * dp, bh = 26 * dp, top = 4 * dp, left = 6 * dp;
+        float bw = 66 * dp, bh = 28 * dp, top = 5 * dp, left = 6 * dp;
         leaveRect.set(left, top, left + bw, top + bh);
         chatRect.set(left + bw + 8 * dp, top, left + 2 * bw + 8 * dp, top + bh);
-        float hw = Math.min(200 * dp, w * 0.4f), hh = 14 * dp;
-        healthRect.set(w / 2f - hw / 2, h - hh - 6 * dp, w / 2f + hw / 2, h - 6 * dp);
-        joyR = 46 * dp; joyCx = 18 * dp + joyR; joyCy = h - 18 * dp - joyR;
-        jumpR = 34 * dp; jumpCx = w - 22 * dp - jumpR; jumpCy = h - 26 * dp - jumpR;
+        // the 2013 health bar: a 170 x 18 black frame centred 22 above the bottom edge
+        float hw = 170 * dp, hh = 18 * dp;
+        healthRect.set(w / 2f - hw / 2, h - 22 * dp - hh / 2 - 4 * dp, w / 2f + hw / 2, h - 22 * dp + hh / 2 - 4 * dp);
+        joyR = 52 * dp; joyCx = 16 * dp + joyR; joyCy = h - 16 * dp - joyR;
+        jumpR = 38 * dp; jumpCx = w - 18 * dp - jumpR; jumpCy = h - 22 * dp - jumpR;
         float dw = Math.min(330 * dp, w * 0.8f), dh = 190 * dp;
         dialogRect.set(w / 2f - dw / 2, h / 2f - dh / 2, w / 2f + dw / 2, h / 2f + dh / 2);
         float btw = (dw - 3 * 16 * dp) / 2, bth = 44 * dp;
@@ -103,6 +117,24 @@ public final class ControlsView extends View {
         invalidate();
     }
 
+    /** Script output; any thread. */
+    public void output(String line, int kind) {
+        synchronized (outputLines) {
+            outputLines.add(new String[] { line, String.valueOf(kind) });
+            while (outputLines.size() > 60) outputLines.remove(0);
+        }
+        if (kind == 2) { lastError = line; lastErrorFlash = SystemClock.uptimeMillis(); }
+        postInvalidate();
+    }
+
+    public void toggleOutput() { showOutput = !showOutput; invalidate(); }
+
+    public void setMessages(String message, String hint) {
+        this.message = message;
+        this.hint = hint;
+        postInvalidate();
+    }
+
     public void openLeaveDialog() {
         if (dialogOpen) return;
         dialogOpen = true;
@@ -116,13 +148,18 @@ public final class ControlsView extends View {
     public void closeLeaveDialog() { dialogOpen = false; invalidate(); }
 
     /** Called from the GL thread every frame. */
+    private String[] lastBoard;
+
     public void frame(float hx, float hy, boolean on, float hp) {
         headX = hx; headY = hy; headOnScreen = on;
-        if (hp < health - 0.5f) hurtStart = SystemClock.uptimeMillis();
+        if (hp < health - 5f) hurtStart = SystemClock.uptimeMillis();
         health = hp;
         boolean busy;
         synchronized (bubbles) { busy = !bubbles.isEmpty(); }
-        if (busy || Math.abs(shownHealth - hp) > 0.5f || SystemClock.uptimeMillis() - hurtStart < 1500) postInvalidate();
+        String[] board = engine != null ? engine.leaderboard : null;
+        boolean boardChanged = board != lastBoard;
+        lastBoard = board;
+        if (busy || boardChanged || Math.abs(shownHealth - hp) > 0.5f || SystemClock.uptimeMillis() - hurtStart < 1500) postInvalidate();
     }
 
     // ------------------------------------------------------------------ touch
@@ -144,10 +181,12 @@ public final class ControlsView extends View {
                 if (leaveRect.contains(x, y)) { pressedButton = 1; buttonId = id; break; }
                 if (chatRect.contains(x, y)) { pressedButton = 2; buttonId = id; break; }
                 if (dist(x, y, jumpCx, jumpCy) < jumpR * 1.3f) { jumpId = id; input.jump = true; break; }
-                if (joyId == -1 && (dist(x, y, joyCx, joyCy) < joyR * 1.6f || x < getWidth() * 0.3f && y > getHeight() * 0.4f)) {
+                if (joyId == -1 && (dist(x, y, joyCx, joyCy) < joyR * 1.5f || x < getWidth() * 0.3f && y > getHeight() * 0.4f)) {
                     joyId = id; joyX = x; joyY = y; updateJoy();
-                } else if (camA == -1) { camA = id; lastAx = x; lastAy = y; }
-                else if (camB == -1) { camB = id; lastBx = x; lastBy = y; }
+                } else if (camA == -1) {
+                    camA = id; lastAx = x; lastAy = y;
+                    downX = x; downY = y; downTime = SystemClock.uptimeMillis(); camMoved = false;
+                } else if (camB == -1) { camB = id; lastBx = x; lastBy = y; camMoved = true; }
                 break;
             }
             case MotionEvent.ACTION_MOVE: {
@@ -164,6 +203,7 @@ public final class ControlsView extends View {
                     lastAx = ax; lastAy = ay; lastBx = bx; lastBy = by;
                 } else if (ia >= 0) {
                     float ax = e.getX(ia), ay = e.getY(ia);
+                    if (dist(ax, ay, downX, downY) > 10 * dp) camMoved = true;
                     float k = 0.006f / dp;
                     input.addLook(-(ax - lastAx) * k, (ay - lastAy) * k);
                     lastAx = ax; lastAy = ay;
@@ -182,6 +222,7 @@ public final class ControlsView extends View {
                     else if (b == 3 && cancelRect.contains(x, y)) closeLeaveDialog();
                     else if (b == 4 && confirmRect.contains(x, y) && listener != null) listener.onLeaveConfirmed();
                 }
+                if (id == camA && camB == -1 && !camMoved && SystemClock.uptimeMillis() - downTime < 350) input.tap(x, y);
                 release(id);
                 break;
             }
@@ -209,9 +250,10 @@ public final class ControlsView extends View {
     private void updateJoy() {
         float dx = joyX - joyCx, dy = joyY - joyCy;
         float d = (float) Math.sqrt(dx * dx + dy * dy);
-        if (d > joyR) { dx = dx / d * joyR; dy = dy / d * joyR; }
-        input.joyX = dx / joyR;
-        input.joyY = dy / joyR;
+        float max = joyR * 0.62f;
+        if (d > max) { dx = dx / d * max; dy = dy / d * max; }
+        input.joyX = dx / max;
+        input.joyY = dy / max;
     }
 
     private static float dist(float ax, float ay, float bx, float by) {
@@ -225,9 +267,11 @@ public final class ControlsView extends View {
     protected void onDraw(Canvas c) {
         long now = SystemClock.uptimeMillis();
         drawHurt(c, now);
+        drawMessage(c);
         drawBubbles(c, now);
         drawGreyButton(c, leaveRect, "Leave", pressedButton == 1 || dialogOpen);
         drawGreyButton(c, chatRect, "Chat", pressedButton == 2);
+        drawLeaderboard(c);
         drawHealth(c);
         drawThumbstick(c);
         drawJump(c);
@@ -237,106 +281,245 @@ public final class ControlsView extends View {
         text.setShadowLayer(2 * dp, 0, 1 * dp, 0xFF000000);
         if (status.length() > 0) c.drawText(status, chatRect.right + 10 * dp, chatRect.centerY() + 4 * dp, text);
         if (note.length() > 0) c.drawText(note, leaveRect.left, leaveRect.bottom + 18 * dp, text);
+        if (lastError != null && now - lastErrorFlash < 5000 && !showOutput) {
+            text.setColor(0xFFFF6060);
+            text.setTextSize(11 * dp);
+            String s = lastError.length() > 90 ? lastError.substring(0, 90) + "…" : lastError;
+            c.drawText(s, leaveRect.left, leaveRect.bottom + 34 * dp, text);
+            text.setColor(0xFFDDDDDD);
+            c.drawText("Script error · type /output in chat to see all", leaveRect.left, leaveRect.bottom + 48 * dp, text);
+            postInvalidateDelayed(500);
+        }
         text.clearShadowLayer();
+        if (showOutput) drawOutput(c);
         if (dialogOpen) drawLeaveDialog(c, now);
     }
 
-    /** Light-grey rounded button with a top-to-bottom gradient, like the era's flat-glossy style. */
+    /** Light-grey glossy rounded button with white text, like the era's phone HUD. */
     private void drawGreyButton(Canvas c, RectF r, String label, boolean pressed) {
-        float rad = 4 * dp;
+        float rad = 3 * dp;
         p.setStyle(Paint.Style.FILL);
         p.setShader(new LinearGradient(0, r.top, 0, r.bottom,
-                pressed ? 0xE0707070 : 0xE0A8A8A8, pressed ? 0xE0505050 : 0xE0767676, Shader.TileMode.CLAMP));
+                new int[] { pressed ? 0xF0808080 : 0xF0C6C6C6, pressed ? 0xF0686868 : 0xF0A2A2A2, pressed ? 0xF0585858 : 0xF0868686 },
+                new float[] { 0, 0.5f, 1 }, Shader.TileMode.CLAMP));
         c.drawRoundRect(r, rad, rad, p);
         p.setShader(null);
+        // top highlight line and dark outline
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1 * dp);
-        p.setColor(0xB0E8E8E8);
+        p.setColor(0x80FFFFFF);
+        c.drawLine(r.left + rad, r.top + 1.5f * dp, r.right - rad, r.top + 1.5f * dp, p);
+        p.setColor(0xD0404040);
         c.drawRoundRect(r, rad, rad, p);
         p.setStyle(Paint.Style.FILL);
         text.setTextAlign(Paint.Align.CENTER);
-        text.setTextSize(14 * dp);
-        text.setColor(0xFF303030);
-        c.drawText(label, r.centerX(), r.centerY() + 5 * dp + 1, text);
+        text.setTextSize(15 * dp);
+        text.setColor(0xFF2A2A2A);
+        c.drawText(label, r.centerX(), r.centerY() + 5 * dp + 1.2f * dp, text);
         text.setColor(0xFFFFFFFF);
         c.drawText(label, r.centerX(), r.centerY() + 5 * dp, text);
     }
 
+    /**
+     * The 2013 health bar: a black frame; inside it a bar image (green, or red at 25% and below) whose width is the
+     * health fraction, eased over 0.3 s; "Health" right-aligned in white with a black outline over it.
+     */
     private void drawHealth(Canvas c) {
-        shownHealth += (health - shownHealth) * 0.25f;
-        if (Math.abs(shownHealth - health) < 0.5f) shownHealth = health;
+        shownHealth += (health - shownHealth) * 0.2f;
+        if (Math.abs(shownHealth - health) < 0.3f) shownHealth = health;
+        else postInvalidateDelayed(16);
         RectF r = healthRect;
         p.setStyle(Paint.Style.FILL);
         p.setColor(0xFF000000);
         c.drawRect(r.left - 1 * dp, r.top - 1 * dp, r.right + 1 * dp, r.bottom + 1 * dp, p);
         float frac = Math.max(0, Math.min(1, shownHealth / 100f));
         if (frac > 0) {
-            boolean low = frac <= 0.25f;
-            p.setShader(new LinearGradient(0, r.top, 0, r.bottom,
-                    low ? 0xFFFF6A5A : 0xFF6BE35B, low ? 0xFFB8160C : 0xFF1F9A13, Shader.TileMode.CLAMP));
-            c.drawRect(r.left, r.top, r.left + r.width() * frac, r.bottom, p);
+            boolean low = health <= 25f;
+            float right = r.left + r.width() * frac;
+            int top = low ? 0xFFFF7B6B : 0xFF8BF07A, mid = low ? 0xFFE0281C : 0xFF34C228, bot = low ? 0xFF9C1208 : 0xFF1C8A12;
+            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, new int[] { top, mid, bot }, new float[] { 0, 0.45f, 1 }, Shader.TileMode.CLAMP));
+            c.drawRect(r.left, r.top, right, r.bottom, p);
             p.setShader(null);
+            // glossy upper half
+            p.setColor(0x30FFFFFF);
+            c.drawRect(r.left, r.top, right, r.top + r.height() * 0.42f, p);
         }
         text.setTextAlign(Paint.Align.RIGHT);
-        text.setTextSize(10 * dp);
+        text.setTextSize(14 * dp);
+        float tx = r.right - 3 * dp, ty = r.centerY() + 5 * dp;
+        text.setStyle(Paint.Style.STROKE);
+        text.setStrokeWidth(2.2f * dp);
         text.setColor(0xFF000000);
-        c.drawText("HEALTH", r.right - 5 * dp + 1, r.centerY() + 4 * dp + 1, text);
+        c.drawText("Health", tx, ty, text);
+        text.setStyle(Paint.Style.FILL);
         text.setColor(0xFFFFFFFF);
-        c.drawText("HEALTH", r.right - 5 * dp, r.centerY() + 4 * dp, text);
+        c.drawText("Health", tx, ty, text);
     }
 
+    /** Thumbstick: a big white glassy disc in a grey ring, with a smaller grey knob that follows the finger. */
     private void drawThumbstick(Canvas c) {
+        drawRingDisc(c, joyCx, joyCy, joyR, 0xFFFFFFFF, 0xFFDCDCDC, 0.62f);
+        float kx = joyCx + input.joyX * joyR * 0.62f, ky = joyCy + input.joyY * joyR * 0.62f, kr = joyR * 0.48f;
+        // knob: grey dome with a darker rim
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(joyCx, joyCy, joyR, 0x30FFFFFF, 0x50FFFFFF, Shader.TileMode.CLAMP));
-        c.drawCircle(joyCx, joyCy, joyR, p);
-        p.setShader(null);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(2 * dp);
-        p.setColor(0x90FFFFFF);
-        c.drawCircle(joyCx, joyCy, joyR, p);
-        float kx = joyCx + input.joyX * joyR, ky = joyCy + input.joyY * joyR, kr = joyR * 0.45f;
-        p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(kx - kr * 0.3f, ky - kr * 0.3f, kr * 1.3f, 0xE0F0F0F0, 0xC0909090, Shader.TileMode.CLAMP));
+        p.setColor(0x50000000);
+        c.drawCircle(kx, ky + 2 * dp, kr, p);
+        p.setColor(0xD0909090);
         c.drawCircle(kx, ky, kr, p);
+        p.setShader(new RadialGradient(kx, ky - kr * 0.25f, kr * 0.9f, 0xF0D2D2D2, 0xF08C8C8C, Shader.TileMode.CLAMP));
+        c.drawCircle(kx, ky, kr * 0.86f, p);
         p.setShader(null);
         p.setStyle(Paint.Style.STROKE);
-        p.setColor(0x80303030);
         p.setStrokeWidth(1 * dp);
-        c.drawCircle(kx, ky, kr, p);
+        p.setColor(0x90FFFFFF);
+        c.drawCircle(kx, ky, kr * 0.86f, p);
         p.setStyle(Paint.Style.FILL);
     }
 
+    /** Disc with a soft white centre fading to grey, a thick grey ring and a thin light inner edge. */
+    private void drawRingDisc(Canvas c, float cx, float cy, float r, int centre, int edge, float alpha) {
+        int a = (int) (alpha * 255) << 24;
+        p.setStyle(Paint.Style.FILL);
+        p.setShader(new RadialGradient(cx, cy - r * 0.1f, r, new int[] { a | (centre & 0xFFFFFF), a | (centre & 0xFFFFFF), a | (edge & 0xFFFFFF) },
+                new float[] { 0, 0.45f, 1 }, Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, r * 0.9f, p);
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(r * 0.1f);
+        p.setShader(new LinearGradient(0, cy - r, 0, cy + r, a | 0xA8A8A8, a | 0x7A7A7A, Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, r * 0.95f, p);
+        p.setShader(null);
+        p.setStrokeWidth(1.2f * dp);
+        p.setColor(a | 0x5C5C5C);
+        c.drawCircle(cx, cy, r, p);
+        p.setColor(((int) (alpha * 200) << 24) | 0xF0F0F0);
+        c.drawCircle(cx, cy, r * 0.895f, p);
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    /** Jump button: white disc in a grey ring with a little grey figure, arms up, over a bar. */
     private void drawJump(Canvas c) {
         boolean down = jumpId != -1;
+        drawRingDisc(c, jumpCx, jumpCy, jumpR, down ? 0xFFD8D8D8 : 0xFFFFFFFF, down ? 0xFFB0B0B0 : 0xFFDADADA, 0.75f);
+        float s = jumpR / 38f * dp, x = jumpCx, y = jumpCy - 3 * s;
+        int fill = down ? 0xE0606060 : 0xE0858585, edge = 0xE04A4A4A;
+        // body parts: head, torso, two raised arms, two legs (rounded blocks)
+        float[][] blocks = {
+                { -3.5f, -21, 3.5f, -14 },     // head
+                { -7, -13, 7, 2 },             // torso
+                { -15, -20, -8.5f, -5 },       // left arm, raised
+                { 8.5f, -20, 15, -5 },         // right arm, raised
+                { -7, 3, -0.6f, 17 },          // left leg
+                { 0.6f, 3, 7, 17 },            // right leg
+        };
+        for (float[] b : blocks) {
+            RectF r = new RectF(x + b[0] * s, y + b[1] * s, x + b[2] * s, y + b[3] * s);
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, fill | 0x00202020, fill, Shader.TileMode.CLAMP));
+            c.drawRoundRect(r, 1.5f * s, 1.5f * s, p);
+            p.setShader(null);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(0.8f * dp);
+            p.setColor(edge);
+            c.drawRoundRect(r, 1.5f * s, 1.5f * s, p);
+        }
         p.setStyle(Paint.Style.FILL);
-        p.setShader(new RadialGradient(jumpCx - jumpR * 0.3f, jumpCy - jumpR * 0.4f, jumpR * 1.4f,
-                down ? 0xD0B0B0B0 : 0xD0E4E4E4, down ? 0xC0505050 : 0xC0808080, Shader.TileMode.CLAMP));
-        c.drawCircle(jumpCx, jumpCy, jumpR, p);
-        p.setShader(null);
+        p.setColor(fill);
+        RectF bar = new RectF(x - 15 * s, y + 21 * s, x + 15 * s, y + 24 * s);
+        c.drawRoundRect(bar, 1.5f * s, 1.5f * s, p);
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(2 * dp);
-        p.setColor(0xC0FFFFFF);
-        c.drawCircle(jumpCx, jumpCy, jumpR, p);
-        // icon: an upward arrow over a short bar
+        p.setColor(edge);
+        c.drawRoundRect(bar, 1.5f * s, 1.5f * s, p);
         p.setStyle(Paint.Style.FILL);
-        p.setColor(down ? 0xFFD8D8D8 : 0xFFFFFFFF);
-        float s = jumpR * 0.5f;
-        Path arrow = new Path();
-        arrow.moveTo(jumpCx, jumpCy - s);
-        arrow.lineTo(jumpCx + s * 0.75f, jumpCy - s * 0.1f);
-        arrow.lineTo(jumpCx + s * 0.3f, jumpCy - s * 0.1f);
-        arrow.lineTo(jumpCx + s * 0.3f, jumpCy + s * 0.45f);
-        arrow.lineTo(jumpCx - s * 0.3f, jumpCy + s * 0.45f);
-        arrow.lineTo(jumpCx - s * 0.3f, jumpCy - s * 0.1f);
-        arrow.lineTo(jumpCx - s * 0.75f, jumpCy - s * 0.1f);
-        arrow.close();
-        c.drawPath(arrow, p);
-        c.drawRect(jumpCx - s * 0.6f, jumpCy + s * 0.65f, jumpCx + s * 0.6f, jumpCy + s * 0.85f, p);
-        p.setColor(0x60303030);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1 * dp);
-        c.drawPath(arrow, p);
+    }
+
+    /** Classic leaderboard: dark see-through panel top-right with the player's name and stats. */
+    private void drawLeaderboard(Canvas c) {
+        String[] rows = engine != null ? engine.leaderboard : null;
+        if (rows == null || rows.length == 0) return;
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTextSize(13 * dp);
+        int stats = rows.length - 1;
+        float colW = 70 * dp, nameW = Math.max(100 * dp, text.measureText(rows[0]) + 16 * dp);
+        float w = nameW + stats * colW, h = 46 * dp;
+        float right = getWidth() - 6 * dp, top = 6 * dp, left = right - w;
         p.setStyle(Paint.Style.FILL);
+        p.setColor(0x99000000);
+        c.drawRoundRect(new RectF(left, top, right, top + h), 3 * dp, 3 * dp, p);
+        text.setColor(0xFFFFFFFF);
+        c.drawText("Player", left + 8 * dp, top + 17 * dp, text);
+        c.drawText(rows[0], left + 8 * dp, top + 37 * dp, text);
+        for (int i = 1; i < rows.length; i++) {
+            String[] kv = rows[i].split("=", 2);
+            float x = left + nameW + (i - 1) * colW;
+            text.setColor(0xFFFFFFFF);
+            c.drawText(ellipsize(kv[0], colW - 8 * dp), x, top + 17 * dp, text);
+            text.setColor(0xFFF0F0F0);
+            c.drawText(ellipsize(kv.length > 1 ? kv[1] : "", colW - 8 * dp), x, top + 37 * dp, text);
+        }
+        p.setColor(0x60FFFFFF);
+        c.drawRect(left + 6 * dp, top + 22 * dp, right - 6 * dp, top + 22 * dp + Math.max(1, dp), p);
+    }
+
+    private String ellipsize(String s, float w) {
+        if (text.measureText(s) <= w) return s;
+        while (s.length() > 1 && text.measureText(s + "…") > w) s = s.substring(0, s.length() - 1);
+        return s + "…";
+    }
+
+    /** Script Message (full-screen veil with centred text) and Hint (black bar along the top). */
+    private void drawMessage(Canvas c) {
+        String m = message, h = hint;
+        if (m != null) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0x80404040);
+            c.drawRect(0, 0, getWidth(), getHeight(), p);
+            text.setTextAlign(Paint.Align.LEFT);
+            text.setTextSize(20 * dp);
+            text.setColor(0xFFFFFFFF);
+            List<String> lines = wrap(m, getWidth() * 0.8f);
+            float y = getHeight() / 2f - (lines.size() - 1) * 13 * dp;
+            for (String l : lines) {
+                c.drawText(l, getWidth() / 2f - text.measureText(l) / 2, y, text);
+                y += 26 * dp;
+            }
+        }
+        if (h != null) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF000000);
+            c.drawRect(0, 0, getWidth(), 22 * dp, p);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setTextSize(13 * dp);
+            text.setColor(0xFFFFFFFF);
+            c.drawText(ellipsize(h, getWidth() - 20 * dp), getWidth() / 2f, 16 * dp, text);
+        }
+    }
+
+    private void drawOutput(Canvas c) {
+        List<String[]> lines;
+        synchronized (outputLines) { lines = new ArrayList<String[]>(outputLines); }
+        float w = Math.min(getWidth() * 0.62f, 460 * dp), lh = 14 * dp;
+        int max = (int) ((getHeight() * 0.5f) / lh);
+        int from = Math.max(0, lines.size() - max);
+        float h = (lines.size() - from) * lh + 26 * dp;
+        float left = 6 * dp, top = leaveRect.bottom + 8 * dp;
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xC0000000);
+        c.drawRect(left, top, left + w, top + h, p);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTextSize(11 * dp);
+        text.setColor(0xFFFFFFFF);
+        c.drawText("Output  (type /output to hide)", left + 6 * dp, top + 14 * dp, text);
+        text.setTypeface(Typeface.MONOSPACE);
+        float y = top + 28 * dp;
+        for (int i = from; i < lines.size(); i++) {
+            String[] l = lines.get(i);
+            int kind = Integer.parseInt(l[1]);
+            text.setColor(kind == 2 ? 0xFFFF6A6A : kind == 1 ? 0xFFFFB347 : 0xFFE8E8E8);
+            c.drawText(ellipsize(l[0], w - 12 * dp), left + 6 * dp, y, text);
+            y += lh;
+        }
+        text.setTypeface(bold);
     }
 
     private void drawHurt(Canvas c, long now) {
@@ -399,18 +582,20 @@ public final class ControlsView extends View {
             for (String l : lines) { c.drawText(l, r.left + padX + (tw - text.measureText(l)) / 2, y, text); y += line; }
             bottom = top - 2 * dp;
         }
-        text.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        text.setTypeface(bold);
     }
 
     private List<String> wrap(String s, float maxW) {
         List<String> out = new ArrayList<String>();
-        StringBuilder cur = new StringBuilder();
-        for (String w : s.split(" ")) {
-            String trial = cur.length() == 0 ? w : cur + " " + w;
-            if (text.measureText(trial) <= maxW || cur.length() == 0) { cur.setLength(0); cur.append(trial); }
-            else { out.add(cur.toString()); cur.setLength(0); cur.append(w); }
+        for (String para : s.split("\n")) {
+            StringBuilder cur = new StringBuilder();
+            for (String w : para.split(" ")) {
+                String trial = cur.length() == 0 ? w : cur + " " + w;
+                if (text.measureText(trial) <= maxW || cur.length() == 0) { cur.setLength(0); cur.append(trial); }
+                else { out.add(cur.toString()); cur.setLength(0); cur.append(w); }
+            }
+            out.add(cur.toString());
         }
-        if (cur.length() > 0) out.add(cur.toString());
         return out;
     }
 

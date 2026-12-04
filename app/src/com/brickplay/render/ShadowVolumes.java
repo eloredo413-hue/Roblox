@@ -109,6 +109,7 @@ public final class ShadowVolumes {
             }
         });
         HashMap<Long, Sink> chunks = new HashMap<Long, Sink>();
+        List<Object[]> pending = new ArrayList<Object[]>();
         HashMap<Long, float[]> bounds = new HashMap<Long, float[]>();
         float[] world = new float[3 * 512];
         for (Part p : arr) {
@@ -122,7 +123,9 @@ public final class ShadowVolumes {
             long key = big ? Long.MIN_VALUE : ((long) Math.floor(p.px / CHUNK) << 32) ^ ((long) Math.floor(p.pz / CHUNK) & 0xFFFFFFFFL);
             Sink s = chunks.get(key);
             if (s == null) { s = new Sink(); chunks.put(key, s); bounds.put(key, new float[] { 1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f }); }
+            int before = s.n / 4;
             sv.totalTris += emit(tp, world, sun, s);
+            pending.add(new Object[] { p, key, before, s.n / 4 - before });
             float[] bb = bounds.get(key);
             for (int i = 0; i < nv; i++) {
                 for (int k = 0; k < 3; k++) {
@@ -131,6 +134,7 @@ public final class ShadowVolumes {
                 }
             }
         }
+        HashMap<Long, Integer> batchOf = new HashMap<Long, Integer>();
         for (Long k : chunks.keySet()) {
             Sink s = chunks.get(k);
             if (s.n == 0) continue;
@@ -144,7 +148,13 @@ public final class ShadowVolumes {
             b.minX = Math.min(bb[0], bb[0] - sun[0] * ext); b.maxX = Math.max(bb[3], bb[3] - sun[0] * ext);
             b.minY = Math.min(bb[1], bb[1] - sun[1] * ext); b.maxY = Math.max(bb[4], bb[4] - sun[1] * ext);
             b.minZ = Math.min(bb[2], bb[2] - sun[2] * ext); b.maxZ = Math.max(bb[5], bb[5] - sun[2] * ext);
+            batchOf.put(k, sv.batches.size());
             sv.batches.add(b);
+        }
+        for (Object[] r : pending) {
+            Integer bi = batchOf.get(r[1]);
+            if (bi == null || (Integer) r[3] == 0) continue;
+            sv.ranges.put((Part) r[0], new int[] { bi, (Integer) r[2], (Integer) r[3] });
         }
         return sv;
     }
@@ -187,26 +197,24 @@ public final class ShadowVolumes {
         return tris;
     }
 
-    // ------------------------------------------------------------------ dynamic (character)
+    // ------------------------------------------------------------------ hiding parts that became dynamic
 
-    private final Sink dyn = new Sink();
-    private int dynVbo;
-    private FloatBuffer dynBuf;
+    /** Vertex ranges each part occupies, so a part moved by a script can be blanked out of the static volumes. */
+    public final HashMap<Part, int[]> ranges = new HashMap<Part, int[]>(); // batch index, first vertex, count (repeated)
 
-    public void beginDynamic() { dyn.n = 0; }
-
-    /** Adds a unit cube transformed by a column-major model matrix. */
-    public void addBox(float[] m, float[] sun) {
-        Topo tp = topo(Part.BLOCK);
-        int nv = tp.v.length / 3;
-        float[] w = new float[nv * 3];
-        for (int i = 0; i < nv; i++) {
-            float x = tp.v[i * 3], y = tp.v[i * 3 + 1], z = tp.v[i * 3 + 2];
-            w[i * 3] = m[0] * x + m[4] * y + m[8] * z + m[12];
-            w[i * 3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
-            w[i * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+    /** GL thread: overwrite a part's static volume with degenerate triangles. */
+    public void hide(Part p) {
+        int[] r = ranges.remove(p);
+        if (r == null) return;
+        for (int i = 0; i < r.length; i += 3) {
+            Batch b = batches.get(r[i]);
+            if (b.vbo == 0) continue;
+            java.nio.ByteBuffer zero = ByteBuffer.allocateDirect(r[i + 2] * 16).order(ByteOrder.nativeOrder());
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, b.vbo);
+            GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, r[i + 1] * 16, r[i + 2] * 16, zero);
+            if (b.data != null) for (int k = r[i + 1] * 4; k < (r[i + 1] + r[i + 2]) * 4; k++) b.data.put(k, 0f);
         }
-        emit(tp, w, sun, dyn);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
     }
 
     // ------------------------------------------------------------------ GL
@@ -220,8 +228,6 @@ public final class ShadowVolumes {
             b.data.position(0);
             GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, b.verts * 16, b.data, GLES20.GL_STATIC_DRAW);
         }
-        GLES20.glGenBuffers(1, id, 0);
-        dynVbo = id[0];
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
     }
 
@@ -237,16 +243,6 @@ public final class ShadowVolumes {
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, b.vbo);
             GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, b.verts);
-        }
-        if (dyn.n > 0) {
-            if (dynBuf == null || dynBuf.capacity() < dyn.n)
-                dynBuf = ByteBuffer.allocateDirect(dyn.d.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
-            dynBuf.clear();
-            dynBuf.put(dyn.d, 0, dyn.n).flip();
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, dynVbo);
-            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, dyn.n * 4, dynBuf, GLES20.GL_STREAM_DRAW);
-            GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0);
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, dyn.n / 4);
         }
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
     }

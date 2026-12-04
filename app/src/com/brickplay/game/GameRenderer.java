@@ -5,23 +5,27 @@ import android.opengl.GLSurfaceView;
 import android.opengl.Matrix;
 import android.os.SystemClock;
 
+import com.brickplay.render.DynamicShadows;
 import com.brickplay.render.Frustum;
 import com.brickplay.render.Shader;
 import com.brickplay.render.ShadowVolumes;
 import com.brickplay.render.Textures;
 import com.brickplay.render.WorldMesh;
+import com.brickplay.script.ScriptEngine;
 import com.brickplay.world.CollisionWorld;
 import com.brickplay.world.Materials;
+import com.brickplay.world.Part;
 import com.brickplay.world.World;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.ArrayList;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
-/** Owns the GL state, runs the simulation each frame and draws it. */
+/** Owns the GL state, runs the simulation (and scripts) each frame and draws it. */
 public final class GameRenderer implements GLSurfaceView.Renderer {
     public interface Listener {
         void onStats(int fps, int batches, boolean dead);
@@ -29,11 +33,12 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         void onFrame(float headX, float headY, boolean onScreen, float health);
     }
 
+    // Lighting: sun diffuse + sky ambient per vertex, plastic shine (Blinn-Phong) per pixel.
     private static final String WORLD_VS =
-            "uniform mat4 u_vp; uniform mat4 u_model; uniform vec3 u_sun; uniform vec3 u_eye;\n" +
+            "uniform mat4 u_vp; uniform mat4 u_model; uniform mediump vec3 u_sun; uniform vec3 u_eye;\n" +
             "uniform vec4 u_tint; uniform float u_unlit; uniform vec2 u_fog; uniform vec3 u_amb; uniform float u_day;\n" +
             "attribute vec3 a_pos; attribute vec3 a_nrm; attribute vec4 a_col; attribute vec2 a_uv;\n" +
-            "varying vec4 v_col; varying vec2 v_uv; varying float v_fog;\n" +
+            "varying vec4 v_col; varying vec2 v_uv; varying float v_fog; varying vec3 v_n; varying vec3 v_view; varying float v_lit;\n" +
             "void main() {\n" +
             "  vec4 wp = u_model * vec4(a_pos, 1.0);\n" +
             "  vec3 n = normalize((u_model * vec4(a_nrm, 0.0)).xyz);\n" +
@@ -43,16 +48,23 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             "  light = mix(light, vec3(1.0), u_unlit);\n" +
             "  v_col = vec4(a_col.rgb * u_tint.rgb * light, a_col.a * u_tint.a);\n" +
             "  v_uv = a_uv;\n" +
-            "  float d = length(wp.xyz - u_eye);\n" +
+            "  v_n = n;\n" +
+            "  v_view = u_eye - wp.xyz;\n" +
+            "  v_lit = smoothstep(0.0, 0.15, diff) * u_day * (1.0 - u_unlit);\n" +
+            "  float d = length(v_view);\n" +
             "  v_fog = clamp((d - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0) * (1.0 - u_unlit * 0.5);\n" +
             "  gl_Position = u_vp * wp;\n" +
             "}\n";
     private static final String WORLD_FS =
             "precision mediump float;\n" +
-            "uniform sampler2D u_tex; uniform vec3 u_fogColor;\n" +
-            "varying vec4 v_col; varying vec2 v_uv; varying float v_fog;\n" +
+            "uniform sampler2D u_tex; uniform vec3 u_fogColor; uniform vec3 u_sun; uniform float u_shine;\n" +
+            "varying vec4 v_col; varying vec2 v_uv; varying float v_fog; varying vec3 v_n; varying vec3 v_view; varying float v_lit;\n" +
             "void main() {\n" +
             "  vec3 c = texture2D(u_tex, v_uv).rgb * 1.25 * v_col.rgb;\n" +
+            "  vec3 h = normalize(normalize(v_view) + u_sun);\n" +
+            "  float s = max(dot(normalize(v_n), h), 0.0);\n" +
+            "  s *= s; s *= s; s *= s; s *= s; s *= s;\n" + // ^32
+            "  c += vec3(0.42 * s * v_lit * u_shine);\n" +
             "  gl_FragColor = vec4(mix(c, u_fogColor, v_fog), v_col.a);\n" +
             "}\n";
     private static final String SKY_VS =
@@ -71,6 +83,7 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
 
     private final World world;
     private ShadowVolumes shadows;
+    private final DynamicShadows dynShadows = new DynamicShadows();
     private final boolean shadowsWanted;
     private boolean stencilOk;
     private Shader volShader, quadShader;
@@ -78,44 +91,53 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
     private final CollisionWorld col;
     private final Input input;
     private final Listener listener;
+    private final ScriptEngine engine;
+    private boolean scriptsStarted;
     private WorldMesh mesh;
     public final Character player;
     private final Textures textures = new Textures();
     private final Frustum frustum = new Frustum();
 
     private Shader worldShader, skyShader;
-    private int uVp, uModel, uSun, uEye, uTint, uUnlit, uFog, uFogColor, uAmb, uDay, uTex;
+    private int uVp, uModel, uSun, uEye, uTint, uUnlit, uFog, uFogColor, uAmb, uDay, uTex, uShine, uSunF;
     private int sVp, sTop, sHorizon;
-    private int cubeVbo, headVbo, skyVbo, skyVerts;
+    private int cubeVbo, headVbo, headVerts, skyVbo, skyVerts;
 
     private final float[] proj = new float[16], view = new float[16], vp = new float[16], model = new float[16];
-    private final float[] tmp = new float[16], skyVp = new float[16], ident = new float[16];
+    private final float[] tmp = new float[16], skyVp = new float[16], ident = new float[16], invVp = new float[16];
     private int width = 1, height = 1;
 
-    public float camYaw = 0f, camPitch = 0.35f, camDist = 16f;
+    /** Classic camera: drag to orbit, pinch to zoom from first person out to 400 studs. */
+    public float camYaw = 0f, camPitch = 0.3f, camDist = 14f;
     private float camX, camY, camZ;
     private long lastTime;
     private float fpsTimer; private int fpsFrames, lastBatches;
-    private final float[] look = new float[3];
+    private final float[] look = new float[5];
     private final CollisionWorld.IntList cand = new CollisionWorld.IntList();
     private final int[] hit = new int[1];
     private final float[] sun;
-    private final float[] skyTop, skyHorizon, fogColor;
+    private final float[] skyTop = new float[3], skyHorizon = new float[3];
+    private float[] fogColor;
 
-    public GameRenderer(World world, CollisionWorld col, WorldMesh mesh, ShadowVolumes shadows, Input input, Listener listener) {
+    public GameRenderer(World world, CollisionWorld col, WorldMesh mesh, ShadowVolumes shadows, Character player,
+                        ScriptEngine engine, Input input, Listener listener) {
         this.world = world; this.col = col; this.mesh = mesh; this.input = input; this.listener = listener;
         this.shadows = shadows;
         this.shadowsWanted = shadows != null;
-        this.player = new Character(world, col);
+        this.player = player;
+        this.engine = engine;
         float[] s = { -0.45f, 0.8f, 0.4f };
         float l = (float) Math.sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
         sun = new float[] { s[0] / l, s[1] / l, s[2] / l };
-        float d = world.daylight;
-        skyTop = new float[] { 0.25f * d + 0.02f, 0.52f * d + 0.03f, 0.92f * d + 0.08f };
-        skyHorizon = new float[] { 0.72f * d + 0.05f, 0.84f * d + 0.06f, 0.96f * d + 0.12f };
-        fogColor = world.fogColor != null ? world.fogColor : skyHorizon;
+        skyColours();
         Matrix.setIdentityM(ident, 0);
-        camYaw = 0f;
+    }
+
+    private void skyColours() {
+        float d = world.daylight;
+        skyTop[0] = 0.25f * d + 0.02f; skyTop[1] = 0.52f * d + 0.03f; skyTop[2] = 0.92f * d + 0.08f;
+        skyHorizon[0] = 0.72f * d + 0.05f; skyHorizon[1] = 0.84f * d + 0.06f; skyHorizon[2] = 0.96f * d + 0.12f;
+        fogColor = world.fogColor != null ? world.fogColor : skyHorizon;
     }
 
     @Override
@@ -124,21 +146,22 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         uVp = worldShader.u("u_vp"); uModel = worldShader.u("u_model"); uSun = worldShader.u("u_sun");
         uEye = worldShader.u("u_eye"); uTint = worldShader.u("u_tint"); uUnlit = worldShader.u("u_unlit");
         uFog = worldShader.u("u_fog"); uFogColor = worldShader.u("u_fogColor"); uAmb = worldShader.u("u_amb");
-        uDay = worldShader.u("u_day"); uTex = worldShader.u("u_tex");
+        uDay = worldShader.u("u_day"); uTex = worldShader.u("u_tex"); uShine = worldShader.u("u_shine");
         skyShader = new Shader(SKY_VS, SKY_FS, "a_pos");
         sVp = skyShader.u("u_vp"); sTop = skyShader.u("u_top"); sHorizon = skyShader.u("u_horizon");
         textures.create();
-        if (!mesh.hasCpuCopies()) {
-            // context was lost after we dropped the CPU copies: rebuild them
-            mesh = WorldMesh.build(world.parts);
-        }
+        if (!mesh.hasCpuCopies()) mesh = WorldMesh.build(world.parts); // context lost after the CPU copies were dropped
         mesh.upload();
+        // per-part meshes of dynamic parts belonged to the old context
+        for (Part p : world.parts) { p.gl = null; p.glLook = -1; }
         int[] st = new int[1];
         GLES20.glGetIntegerv(GLES20.GL_STENCIL_BITS, st, 0);
         stencilOk = shadowsWanted && st[0] >= 8;
         if (stencilOk) {
             if (!shadows.hasCpuCopies()) shadows = ShadowVolumes.build(world.parts, sun);
             shadows.upload();
+            for (Part p : world.parts) if (p.dynamic) shadows.hide(p);
+            dynShadows.create();
             volShader = new Shader(VOL_VS, VOL_FS, "a_pos");
             vVp = volShader.u("u_vp"); vColor = volShader.u("u_color");
             quadShader = new Shader(QUAD_VS, VOL_FS, "a_pos");
@@ -153,8 +176,8 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, q.length * 4, qb, GLES20.GL_STATIC_DRAW);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
         }
-        cubeVbo = makeCube(false);
-        headVbo = makeCube(true);
+        cubeVbo = makeCube();
+        makeHead();
         makeSky();
         GLES20.glEnable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_CULL_FACE);
@@ -196,22 +219,56 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
     private void update(float dt) {
         input.take(look);
         camYaw += look[0];
-        camPitch = Math.max(-1.2f, Math.min(1.35f, camPitch + look[1]));
-        camDist = Math.max(0.5f, Math.min(80f, camDist / look[2]));
+        camPitch = Math.max(-1.4f, Math.min(1.4f, camPitch + look[1]));
+        camDist = Math.max(0.5f, Math.min(400f, camDist / look[2]));
+        if (look[3] >= 0) click(look[3], look[4]);
         float jx = input.joyX, jy = input.joyY;
         float fx = -(float) Math.sin(camYaw), fz = -(float) Math.cos(camYaw);
         float rx = (float) Math.cos(camYaw), rz = -(float) Math.sin(camYaw);
         float mx = rx * jx + fx * (-jy), mz = rz * jx + fz * (-jy);
+
+        for (Part p : world.parts) if (p.dynamic) p.savePrev();
+        if (engine != null) {
+            if (!scriptsStarted) { scriptsStarted = true; engine.start(); }
+            engine.step(dt);
+            if (engine.collisionDirty) { engine.collisionDirty = false; col.rebuildDynamic(); }
+            if (engine.lightingDirty) { engine.lightingDirty = false; skyColours(); }
+        }
+        player.carry();
+        player.beginFrame();
         // fixed sub-steps keep the physics stable on slow devices
         int n = Math.max(1, (int) Math.ceil(dt / (1f / 60f)));
         for (int i = 0; i < n; i++) player.update(dt / n, mx, mz, input.jump);
+        if (engine != null) {
+            engine.touches(player.touching);
+            if (engine.collisionDirty) { engine.collisionDirty = false; col.rebuildDynamic(); }
+        }
         if (camDist < 1.0f && !player.dead) player.yaw = camYaw;
     }
 
+    /** Tap on the 3D view: find the part under the finger for click detectors. */
+    private void click(float sx, float sy) {
+        if (engine == null) return;
+        float nx = sx / width * 2 - 1, ny = 1 - sy / height * 2;
+        if (!Matrix.invertM(invVp, 0, vp, 0)) return;
+        float[] a = { nx, ny, -1, 1 }, b = { nx, ny, 0.5f, 1 }, wa = new float[4], wb = new float[4];
+        Matrix.multiplyMV(wa, 0, invVp, 0, a, 0);
+        Matrix.multiplyMV(wb, 0, invVp, 0, b, 0);
+        float ox = wa[0] / wa[3], oy = wa[1] / wa[3], oz = wa[2] / wa[3];
+        float dx = wb[0] / wb[3] - ox, dy = wb[1] / wb[3] - oy, dz = wb[2] / wb[3] - oz;
+        float l = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        dx /= l; dy /= l; dz /= l;
+        float range = 32f + camDist;
+        col.query(Math.min(ox, ox + dx * range) - 1, Math.min(oz, oz + dz * range) - 1,
+                Math.max(ox, ox + dx * range) + 1, Math.max(oz, oz + dz * range) + 1, cand);
+        float t = col.raycast(ox, oy, oz, dx, dy, dz, range, cand, hit);
+        if (t >= 0) engine.clicked(world.parts.get(col.partOf(hit[0])));
+    }
+
     private void render() {
-        // camera
+        // camera: follows the head, pulled in front of walls
         float tx = player.x, ty = player.y + 4.5f, tz = player.z;
-        if (player.dead) { tx += player.debris[1][0]; ty += Math.max(-2f, player.debris[1][1]) * 0.3f; tz += player.debris[1][2]; }
+        if (player.dead) { tx += player.debris[0][0]; ty += Math.max(-2f, player.debris[0][1]) * 0.3f; tz += player.debris[0][2]; }
         float cp = (float) Math.cos(camPitch), sp = (float) Math.sin(camPitch);
         float dx = (float) Math.sin(camYaw) * cp, dy = sp, dz = (float) Math.cos(camYaw) * cp;
         float dist = camDist;
@@ -220,6 +277,10 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         float t = col.raycast(tx, ty, tz, dx, dy, dz, dist, cand, hit);
         if (t >= 0) dist = Math.max(0.4f, t - 0.6f);
         camX = tx + dx * dist; camY = ty + dy * dist; camZ = tz + dz * dist;
+        if (engine != null) {
+            engine.camera[0] = camX; engine.camera[1] = camY; engine.camera[2] = camZ;
+            engine.camera[3] = -dx; engine.camera[4] = -dy; engine.camera[5] = -dz;
+        }
         Matrix.setLookAtM(view, 0, camX, camY, camZ, tx, ty, tz, 0, 1, 0);
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0);
         frustum.set(vp);
@@ -230,7 +291,16 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             float cw = vp[3] * hx + vp[7] * hy + vp[11] * hz + vp[15];
             boolean on = cw > 0.1f && !player.dead;
             float sx = on ? (cx / cw * 0.5f + 0.5f) * width : 0, sy = on ? (0.5f - cyy / cw * 0.5f) * height : 0;
-            listener.onFrame(sx, sy, on, player.health);
+            listener.onFrame(sx, sy, on, player.dead ? 0 : player.health / player.maxHealth * 100f);
+        }
+
+        // parts that just became dynamic leave the baked meshes
+        if (engine != null && !engine.newlyDynamic.isEmpty()) {
+            for (Part p : engine.newlyDynamic) {
+                mesh.hide(p);
+                if (stencilOk) shadows.hide(p);
+            }
+            engine.newlyDynamic.clear();
         }
 
         GLES20.glClearColor(fogColor[0], fogColor[1], fogColor[2], 1f);
@@ -274,12 +344,12 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniform1f(uDay, 0.55f + 0.45f * world.daylight);
         GLES20.glUniform1i(uTex, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        int drawn = mesh.draw(mesh.opaque, frustum, textures.ids, uUnlit, camX, camY, camZ);
+        int drawn = mesh.draw(mesh.opaque, frustum, textures.ids, uUnlit, uShine, camX, camY, camZ);
+        drawn += drawDynamicParts(false);
 
         boolean showChar = camDist >= 1.0f || player.dead;
-        if (stencilOk) shadows.beginDynamic();
         if (showChar) drawCharacter();
-        if (stencilOk) drawShadows();
+        if (stencilOk) drawShadows(showChar);
         worldShader.use();
 
         GLES20.glEnable(GLES20.GL_BLEND);
@@ -288,15 +358,55 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniformMatrix4fv(uModel, 1, false, ident, 0);
         GLES20.glUniform4f(uTint, 1, 1, 1, 1);
         GLES20.glUniform1f(uUnlit, 0);
-        drawn += mesh.draw(mesh.transparent, frustum, textures.ids, uUnlit, camX, camY, camZ);
+        drawn += mesh.draw(mesh.transparent, frustum, textures.ids, uUnlit, uShine, camX, camY, camZ);
+        drawn += drawDynamicParts(true);
         GLES20.glDepthMask(true);
         GLES20.glDisable(GLES20.GL_BLEND);
         lastBatches = drawn;
     }
 
+    // ------------------------------------------------------------------ parts moved / made by scripts
+
+    private final ArrayList<Part> dynList = new ArrayList<Part>();
+
+    private void partMatrix(Part p, float[] m) {
+        // column-major from the row-major rotation
+        m[0] = p.rot[0]; m[1] = p.rot[3]; m[2] = p.rot[6]; m[3] = 0;
+        m[4] = p.rot[1]; m[5] = p.rot[4]; m[6] = p.rot[7]; m[7] = 0;
+        m[8] = p.rot[2]; m[9] = p.rot[5]; m[10] = p.rot[8]; m[11] = 0;
+        m[12] = p.px; m[13] = p.py; m[14] = p.pz; m[15] = 1;
+    }
+
+    private int drawDynamicParts(boolean transparentPass) {
+        if (engine == null) return 0;
+        int drawn = 0;
+        dynList.clear();
+        for (Part p : world.parts) if (p.dynamic && !p.removed && p.visible) dynList.add(p);
+        if (dynList.isEmpty()) return 0;
+        for (Part p : dynList) {
+            if (p.glLook != p.look || p.gl == null) {
+                if (p.gl != null) ((WorldMesh) p.gl).release();
+                WorldMesh m = WorldMesh.buildLocal(p);
+                m.upload();
+                m.dropCpuCopies();
+                p.gl = m;
+                p.glLook = p.look;
+            }
+            float r = p.radius();
+            if (!frustum.visible(p.px - r, p.py - r, p.pz - r, p.px + r, p.py + r, p.pz + r)) continue;
+            partMatrix(p, model);
+            GLES20.glUniformMatrix4fv(uModel, 1, false, model, 0);
+            WorldMesh m = (WorldMesh) p.gl;
+            drawn += m.draw(transparentPass ? m.transparent : m.opaque, null, textures.ids, uUnlit, uShine, camX, camY, camZ);
+        }
+        GLES20.glUniformMatrix4fv(uModel, 1, false, ident, 0);
+        GLES20.glUniform1f(uUnlit, 0);
+        return drawn;
+    }
+
     // ------------------------------------------------------------------ stencil shadows
 
-    private void drawShadows() {
+    private void drawShadows(boolean showChar) {
         // 1) volumes into the stencil only (z-fail: count where the volume is behind the scene)
         volShader.use();
         GLES20.glUniformMatrix4fv(vVp, 1, false, vp, 0);
@@ -312,6 +422,22 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         GLES20.glStencilOpSeparate(GLES20.GL_BACK, GLES20.GL_KEEP, GLES20.GL_INCR_WRAP, GLES20.GL_KEEP);
         GLES20.glStencilOpSeparate(GLES20.GL_FRONT, GLES20.GL_KEEP, GLES20.GL_DECR_WRAP, GLES20.GL_KEEP);
         shadows.draw(frustum);
+        // moving things: extruded on the GPU, one matrix each
+        dynShadows.begin(vp, sun);
+        if (showChar && !player.dead) {
+            for (int i = 0; i < 6; i++) {
+                limbMatrix(i, model);
+                float[] L = LIMBS[i];
+                dynShadows.draw(i == Character.HEAD ? Part.CYLINDER_Y : Part.BLOCK, model, L[0], L[1], L[2]);
+            }
+        }
+        for (Part p : dynList) {
+            if (p.alpha < 0.5f) continue;
+            partMatrix(p, model);
+            Matrix.scaleM(model, 0, p.vsx, p.vsy, p.vsz);
+            dynShadows.draw(p.visualShape, model, p.vsx, p.vsy, p.vsz);
+        }
+        dynShadows.end();
         // 2) darken every pixel whose count is not zero
         GLES20.glColorMask(true, true, true, true);
         GLES20.glStencilFunc(GLES20.GL_NOTEQUAL, 0, 0xFF);
@@ -335,7 +461,7 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
 
     // ------------------------------------------------------------------ character
 
-    // limb: size xyz, centre xyz (relative to feet, facing -Z), pivot y, colour
+    // limb: size xyz, centre xyz (relative to feet, facing -Z), pivot y
     private static final float[][] LIMBS = {
             { 2.0f, 2.0f, 1.0f, 0f, 3.0f, 0f, 3.0f },     // torso
             { 1.0f, 2.0f, 1.0f, -1.5f, 3.0f, 0f, 3.8f },  // left arm
@@ -344,58 +470,68 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             { 1.0f, 2.0f, 1.0f, 0.5f, 1.0f, 0f, 2.0f },   // right leg
             { 1.25f, 1.25f, 1.25f, 0f, 4.63f, 0f, 4.0f }, // head
     };
-    private static final float[][] COLORS = {
-            { 0.95f, 0.55f, 0.20f }, { 0.80f, 0.40f, 0.12f }, { 0.80f, 0.40f, 0.12f },
-            { 0.22f, 0.28f, 0.45f }, { 0.22f, 0.28f, 0.45f }, { 0.97f, 0.80f, 0.64f },
-    };
+
+    /** The 2013-era animations: walk swing, both arms straight up while jumping or falling, climbing reach. */
+    private void limbMatrix(int i, float[] m) {
+        Character c = player;
+        float[] L = LIMBS[i];
+        float t = SystemClock.uptimeMillis() / 1000f;
+        float swing = (float) Math.sin(c.walkPhase) * 0.9f * c.walkAmount;
+        float idle = (float) Math.sin(t * 1.6f) * 0.05f * (1f - c.walkAmount);
+        boolean air = !c.grounded && !c.dead && !c.climbing;
+        float climb = c.climbing ? (float) Math.sin(t * 9f) : 0;
+        Matrix.setIdentityM(m, 0);
+        Matrix.translateM(m, 0, c.x, c.y, c.z);
+        if (c.dead) {
+            float[] d = c.debris[i];
+            Matrix.translateM(m, 0, d[0], d[1], d[2]);
+        }
+        Matrix.rotateM(m, 0, (float) Math.toDegrees(c.yaw), 0, 1, 0);
+        float angle = 0;
+        if (c.climbing) {
+            if (i == 1) angle = 140f + 30f * climb;
+            if (i == 2) angle = 140f - 30f * climb;
+            if (i == 3) angle = -20f * climb;
+            if (i == 4) angle = 20f * climb;
+        } else {
+            if (i == 1) angle = air ? 180f : (float) Math.toDegrees(swing + idle);
+            if (i == 2) angle = air ? 180f : (float) Math.toDegrees(-swing - idle);
+            if (i == 3) angle = air ? 0 : (float) Math.toDegrees(-swing);
+            if (i == 4) angle = air ? 0 : (float) Math.toDegrees(swing);
+        }
+        Matrix.translateM(m, 0, L[3], L[6], L[5]);
+        if (c.dead) {
+            float tt = c.deathTime;
+            float[] d = c.debris[i];
+            Matrix.rotateM(m, 0, (float) Math.toDegrees(d[6] * tt), 1, 0, 0);
+            Matrix.rotateM(m, 0, (float) Math.toDegrees(d[7] * tt), 0, 1, 0);
+        }
+        if (angle != 0) Matrix.rotateM(m, 0, angle, 1, 0, 0);
+        Matrix.translateM(m, 0, 0, L[4] - L[6], 0);
+        Matrix.scaleM(m, 0, L[0], L[1], L[2]);
+    }
 
     private void drawCharacter() {
         Character c = player;
-        float swing = (float) Math.sin(c.walkPhase) * 0.8f * c.walkAmount;
-        float t = SystemClock.uptimeMillis() / 1000f;
-        float idle = (float) Math.sin(t * 1.8f) * 0.06f * (1f - c.walkAmount);
-        boolean air = !c.grounded && !c.dead;
+        GLES20.glUniform1f(uShine, 0.8f);
         for (int i = 0; i < 6; i++) {
-            float[] L = LIMBS[i];
-            Matrix.setIdentityM(model, 0);
-            Matrix.translateM(model, 0, c.x, c.y, c.z);
-            if (c.dead) {
-                float[] d = c.debris[i];
-                Matrix.translateM(model, 0, d[0], d[1], d[2]);
-            }
-            Matrix.rotateM(model, 0, (float) Math.toDegrees(c.yaw), 0, 1, 0);
-            // pivot rotation for limbs
-            float angle = 0;
-            if (i == 1) angle = air ? 165f : (float) Math.toDegrees(swing + idle);
-            if (i == 2) angle = air ? 165f : (float) Math.toDegrees(-swing - idle);
-            if (i == 3) angle = (float) Math.toDegrees(-swing);
-            if (i == 4) angle = (float) Math.toDegrees(swing);
-            Matrix.translateM(model, 0, L[3], L[6], L[5]);
-            if (c.dead) {
-                float tt = c.deathTime;
-                float[] d = c.debris[i];
-                Matrix.rotateM(model, 0, (float) Math.toDegrees(d[6] * tt), 1, 0, 0);
-                Matrix.rotateM(model, 0, (float) Math.toDegrees(d[7] * tt), 0, 1, 0);
-            }
-            if (angle != 0) Matrix.rotateM(model, 0, angle, 1, 0, 0);
-            if ((i == 1 || i == 2) && !c.dead) Matrix.rotateM(model, 0, (i == 1 ? 1 : -1) * (4f + 3f * c.walkAmount), 0, 0, 1);
-            Matrix.translateM(model, 0, 0, L[4] - L[6], 0);
-            Matrix.scaleM(model, 0, L[0], L[1], L[2]);
-            if (stencilOk && !c.dead) shadows.addBox(model, sun);
+            limbMatrix(i, model);
             GLES20.glUniformMatrix4fv(uModel, 1, false, model, 0);
-            float[] col = COLORS[i];
+            float[] col = c.colors[i];
             GLES20.glUniform4f(uTint, col[0], col[1], col[2], 1f);
-            boolean head = i == 5;
+            boolean head = i == Character.HEAD;
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, head ? textures.face : textures.ids[Materials.TEX_SMOOTH]);
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, head ? headVbo : cubeVbo);
             WorldMesh.bindAttribs();
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 36);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, head ? headVerts : 36);
         }
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        GLES20.glUniformMatrix4fv(uModel, 1, false, ident, 0);
+        GLES20.glUniform4f(uTint, 1, 1, 1, 1);
     }
 
-    /** Unit cube in the world vertex format. For the head, the -Z (front) face shows the face texture. */
-    private static int makeCube(boolean head) {
+    /** Unit cube in the world vertex format. */
+    private static int makeCube() {
         float[][] faces = {
                 // normal, then 4 corners (CCW from outside)
                 { 1, 0, 0, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f },
@@ -410,24 +546,76 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         ByteBuffer bb = ByteBuffer.allocateDirect(36 * WorldMesh.STRIDE).order(ByteOrder.nativeOrder());
         for (int f = 0; f < 6; f++) {
             float[] F = faces[f];
-            boolean front = f == 5;
             for (int k : order) {
                 bb.putFloat(F[3 + k * 3]).putFloat(F[4 + k * 3]).putFloat(F[5 + k * 3]);
                 bb.put((byte) (F[0] * 127)).put((byte) (F[1] * 127)).put((byte) (F[2] * 127)).put((byte) 0);
                 bb.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255);
-                if (head) {
-                    if (front) bb.putFloat(uv[k][0]).putFloat(uv[k][1]);
-                    else bb.putFloat(0.004f).putFloat(0.004f);
-                } else {
-                    bb.putFloat(uv[k][0]).putFloat(uv[k][1]);
+                bb.putFloat(uv[k][0]).putFloat(uv[k][1]);
+            }
+        }
+        bb.flip();
+        return upload(bb, 36);
+    }
+
+    /**
+     * The classic rounded head: an upright cylinder with softly rounded top and bottom rims, in a unit box.
+     * The face is projected flat onto the front (-Z) half; elsewhere it samples the texture's plain-skin corner.
+     */
+    private void makeHead() {
+        int seg = 28;
+        // profile (radius, height, normal r, normal y), bottom to top
+        ArrayList<float[]> prof = new ArrayList<float[]>();
+        prof.add(new float[] { 0f, -0.5f, 0, -1 });
+        float rr = 0.16f;
+        for (int k = 0; k <= 4; k++) {
+            double a = -Math.PI / 2 + (Math.PI / 2) * k / 4;
+            prof.add(new float[] { 0.5f - rr + rr * (float) Math.cos(a), -0.5f + rr + rr * (float) Math.sin(a), (float) Math.cos(a), (float) Math.sin(a) });
+        }
+        for (int k = 0; k <= 4; k++) {
+            double a = (Math.PI / 2) * k / 4;
+            prof.add(new float[] { 0.5f - rr + rr * (float) Math.cos(a), 0.5f - rr + rr * (float) Math.sin(a), (float) Math.cos(a), (float) Math.sin(a) });
+        }
+        prof.add(new float[] { 0f, 0.5f, 0, 1 });
+        int rings = prof.size() - 1;
+        headVerts = seg * rings * 6;
+        ByteBuffer bb = ByteBuffer.allocateDirect(headVerts * WorldMesh.STRIDE).order(ByteOrder.nativeOrder());
+        for (int r = 0; r < rings; r++) {
+            float[] p0 = prof.get(r), p1 = prof.get(r + 1);
+            for (int s = 0; s < seg; s++) {
+                double a0 = 2 * Math.PI * s / seg, a1 = 2 * Math.PI * (s + 1) / seg;
+                float[][] q = { headVert(p0, a0), headVert(p0, a1), headVert(p1, a1), headVert(p1, a0) };
+                int[] ord = { 0, 2, 1, 0, 3, 2 };
+                for (int k : ord) {
+                    float[] v = q[k];
+                    bb.putFloat(v[0]).putFloat(v[1]).putFloat(v[2]);
+                    bb.put((byte) Math.round(v[3] * 127)).put((byte) Math.round(v[4] * 127)).put((byte) Math.round(v[5] * 127)).put((byte) 0);
+                    bb.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255);
+                    bb.putFloat(v[6]).putFloat(v[7]);
                 }
             }
         }
         bb.flip();
+        headVbo = upload(bb, headVerts);
+    }
+
+    private static float[] headVert(float[] p, double a) {
+        float c = (float) Math.cos(a), s = (float) Math.sin(a);
+        float x = p[0] * c, z = p[0] * s, y = p[1];
+        float nx = p[2] * c, nz = p[2] * s, ny = p[3];
+        float u, v;
+        if (z < -0.05f) {
+            // flat projection of the face onto the front, stretched a little so it wraps the curve
+            u = Math.max(0.01f, Math.min(0.99f, 0.5f - x * 1.05f));
+            v = Math.max(0.01f, Math.min(0.99f, 0.5f - y * 1.05f));
+        } else { u = 0.004f; v = 0.004f; }
+        return new float[] { x, y, z, nx, ny, nz, u, v };
+    }
+
+    private static int upload(ByteBuffer bb, int verts) {
         int[] id = new int[1];
         GLES20.glGenBuffers(1, id, 0);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, id[0]);
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 36 * WorldMesh.STRIDE, bb, GLES20.GL_STATIC_DRAW);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, verts * WorldMesh.STRIDE, bb, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
         return id[0];
     }

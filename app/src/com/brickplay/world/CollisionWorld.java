@@ -34,7 +34,43 @@ public final class CollisionWorld {
             }
         }
         buildGrid();
-        stamp = new int[count];
+        staticCount = count;
+        stamp = new int[count + 1024];
+    }
+
+    // ------------------------------------------------------------------ dynamic parts (moved by scripts)
+
+    private final int staticCount;
+    private boolean[] off = new boolean[0];          // static triangles of these parts are ignored
+    private final IntList dynParts = new IntList();   // part index, first tri, end tri  (triplets)
+    private final java.util.ArrayList<float[]> dynBox = new java.util.ArrayList<float[]>();
+
+    /** Rebuild the triangles of all dynamic, collidable parts. Call when any of them moved or changed. */
+    public void rebuildDynamic() {
+        count = staticCount;
+        dynParts.clear();
+        dynBox.clear();
+        if (off.length < parts.size()) off = java.util.Arrays.copyOf(off, parts.size() + 64);
+        float[] w = new float[9];
+        for (int pi = 0; pi < parts.size(); pi++) {
+            Part p = parts.get(pi);
+            if (!p.dynamic) continue;
+            off[pi] = true;
+            if (!p.canCollide || p.removed) continue;
+            int first = count;
+            Shapes s = Shapes.get(p.shape, true);
+            for (int t = 0; t < s.triCount; t++) {
+                for (int k = 0; k < 3; k++) {
+                    int o = t * 9 + k * 3;
+                    p.toWorld(s.pos[o] * p.sx, s.pos[o + 1] * p.sy, s.pos[o + 2] * p.sz, w, k * 3);
+                }
+                addTri(w, pi);
+            }
+            float r = 0.5f * (float) Math.sqrt(p.sx * p.sx + p.sy * p.sy + p.sz * p.sz);
+            dynParts.add(pi); dynParts.add(first); dynParts.add(count);
+            dynBox.add(new float[] { p.px - r, p.pz - r, p.px + r, p.pz + r });
+        }
+        if (stamp.length < count) stamp = new int[count + 1024];
     }
 
     private void addTri(float[] w, int part) {
@@ -88,15 +124,27 @@ public final class CollisionWorld {
     public void query(float minX, float minZ, float maxX, float maxZ, IntList out) {
         out.clear();
         if (++stampId == Integer.MAX_VALUE) { java.util.Arrays.fill(stamp, 0); stampId = 1; }
-        for (int t : big) { stamp[t] = stampId; out.add(t); }
+        boolean anyOff = dynParts.size > 0 || off.length > 0;
+        for (int t : big) { if (anyOff && isOff(t)) continue; stamp[t] = stampId; out.add(t); }
+        for (int i = 0; i < dynParts.size; i += 3) {
+            float[] bx = dynBox.get(i / 3);
+            if (bx[0] > maxX || bx[2] < minX || bx[1] > maxZ || bx[3] < minZ) continue;
+            for (int t = dynParts.data[i + 1]; t < dynParts.data[i + 2]; t++) out.add(t);
+        }
         int x0 = cell(minX), x1 = cell(maxX), z0 = cell(minZ), z1 = cell(maxZ);
         if ((long) (x1 - x0 + 1) * (z1 - z0 + 1) > 4096) return;
         for (int x = x0; x <= x1; x++)
             for (int z = z0; z <= z1; z++) {
                 int[] l = grid.get(key(x, z));
                 if (l == null) continue;
-                for (int t : l) if (stamp[t] != stampId) { stamp[t] = stampId; out.add(t); }
+                for (int t : l) if (stamp[t] != stampId) { stamp[t] = stampId; if (!anyOff || !isOff(t)) out.add(t); }
             }
+    }
+
+    private boolean isOff(int t) {
+        if (t >= staticCount) return false;
+        int p = tpart[t];
+        return p < off.length && off[p];
     }
 
     public int partOf(int t) { return tpart[t]; }

@@ -213,18 +213,29 @@ public final class Preview {
         for (int i = 0; i < n / 3; i++) { for (int k = 0; k < 12; k++) t[k] = d.get(i * 12 + k); volTri(t, stencil); }
     }
 
+    /** Extrudes a box the way DynamicShadows' vertex shader does: corners of sun-facing faces go to infinity. */
     static void volumeBox(float[] m, int[] stencil) throws Exception {
-        java.lang.reflect.Method em = ShadowVolumes.class.getDeclaredMethod("addBox", float[].class, float[].class);
-        ShadowVolumes sv = new ShadowVolumes();
-        sv.beginDynamic();
-        sv.addBox(m, sun);
-        java.lang.reflect.Field fd = ShadowVolumes.class.getDeclaredField("dyn"); fd.setAccessible(true);
-        Object sink = fd.get(sv);
-        java.lang.reflect.Field dd = sink.getClass().getDeclaredField("d"); dd.setAccessible(true);
-        java.lang.reflect.Field dn = sink.getClass().getDeclaredField("n"); dn.setAccessible(true);
-        float[] data = (float[]) dd.get(sink); int n = dn.getInt(sink);
+        java.lang.reflect.Method tm = ShadowVolumes.class.getDeclaredMethod("topo", int.class);
+        tm.setAccessible(true);
+        Object topo = tm.invoke(null, 0);
+        Class<?> tc = Class.forName("com.brickplay.render.ShadowVolumes$Topo");
+        java.lang.reflect.Method fm = com.brickplay.render.DynamicShadows.class.getMethod("fins", tc);
+        float[] f = (float[]) fm.invoke(null, topo);
+        // normal matrix: cofactors of the upper 3x3 (inverse transpose up to a positive scale)
+        float a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], g = m[9], h = m[2], i = m[6], j = m[10];
+        float[] nm = { e * j - g * i, -(d * j - g * h), d * i - e * h, -(b * j - c * i), a * j - c * h, -(a * i - b * h),
+                b * g - c * e, -(a * g - c * d), a * e - b * d };
         float[] t = new float[12];
-        for (int i = 0; i < n / 12; i++) { System.arraycopy(data, i * 12, t, 0, 12); volTri(t, stencil); }
+        for (int v = 0; v < f.length / 6; v++) {
+            float x = f[v * 6], y = f[v * 6 + 1], z = f[v * 6 + 2], nx = f[v * 6 + 3], ny = f[v * 6 + 4], nz = f[v * 6 + 5];
+            float wx = m[0] * x + m[4] * y + m[8] * z + m[12], wy = m[1] * x + m[5] * y + m[9] * z + m[13], wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+            float qx = nm[0] * nx + nm[3] * ny + nm[6] * nz, qy = nm[1] * nx + nm[4] * ny + nm[7] * nz, qz = nm[2] * nx + nm[5] * ny + nm[8] * nz;
+            boolean lit = qx * sun[0] + qy * sun[1] + qz * sun[2] >= 0;
+            int k = (v % 3) * 4;
+            if (lit) { t[k] = -sun[0]; t[k + 1] = -sun[1]; t[k + 2] = -sun[2]; t[k + 3] = 0; }
+            else { t[k] = wx - sun[0] * 0.03f; t[k + 1] = wy - sun[1] * 0.03f; t[k + 2] = wz - sun[2] * 0.03f; t[k + 3] = 1; }
+            if (v % 3 == 2) volTri(t, stencil);
+        }
     }
 
     /** Clip-space triangle, clipped against the near plane (z >= -w), z-fail counted into the stencil. */
@@ -276,8 +287,8 @@ public final class Preview {
             { 2.0f, 2.0f, 1.0f, 0f, 3.0f, 0f }, { 1.0f, 2.0f, 1.0f, -1.5f, 3.0f, 0f }, { 1.0f, 2.0f, 1.0f, 1.5f, 3.0f, 0f },
             { 1.0f, 2.0f, 1.0f, -0.5f, 1.0f, 0f }, { 1.0f, 2.0f, 1.0f, 0.5f, 1.0f, 0f }, { 1.25f, 1.25f, 1.25f, 0f, 4.63f, 0f } };
     static final float[][] COLORS = {
-            { 0.95f, 0.55f, 0.20f }, { 0.80f, 0.40f, 0.12f }, { 0.80f, 0.40f, 0.12f },
-            { 0.22f, 0.28f, 0.45f }, { 0.22f, 0.28f, 0.45f }, { 0.97f, 0.80f, 0.64f } };
+            { 13 / 255f, 105 / 255f, 172 / 255f }, { 245 / 255f, 205 / 255f, 48 / 255f }, { 245 / 255f, 205 / 255f, 48 / 255f },
+            { 164 / 255f, 189 / 255f, 71 / 255f }, { 164 / 255f, 189 / 255f, 71 / 255f }, { 245 / 255f, 205 / 255f, 48 / 255f } };
 
     static void drawCharacter(float fx, float fy, float fz) {
         float[][] F = {
