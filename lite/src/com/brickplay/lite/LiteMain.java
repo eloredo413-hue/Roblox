@@ -222,27 +222,90 @@ public final class LiteMain extends Activity {
                 for (String d : demos) { items.add("maps/" + d); labels.add(d + "  (built-in)"); }
             }
         } catch (Exception ignored) { }
-        File ext = Environment.getExternalStorageDirectory();
-        List<File> found = new ArrayList<File>();
-        for (String sub : new String[] { "BrickPlay", "Download", "download", "Downloads", "bluetooth", "Bluetooth" }) collect(new File(ext, sub), found, 2);
-        collect(ext, found, 1);
-        for (File f : found) { items.add(f); labels.add(f.getName() + "  —  " + f.getParentFile().getName() + "/"); }
-        if (found.isEmpty()) { items.add(ext); labels.add("No place files found. Tap to browse the SD card…"); }
         adapter.notifyDataSetChanged();
+        // the whole SD card is searched on a background thread (old cards are slow), then the list fills in
+        final int scan = ++scanId;
+        final File ext = Environment.getExternalStorageDirectory();
+        items.add(ext);
+        labels.add("Searching the SD card for places…");
+        adapter.notifyDataSetChanged();
+        new Thread(new Runnable() {
+            public void run() {
+                final List<File> found = new ArrayList<File>();
+                int[] budget = { 40000 };
+                collect(ext, found, 10, budget);
+                java.util.Collections.sort(found, new Comparator<File>() {
+                    public int compare(File a, File b) { return a.getName().compareToIgnoreCase(b.getName()); }
+                });
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (scan != scanId || dir != null) return; // left the list meanwhile
+                        int last = items.size() - 1;
+                        items.remove(last);
+                        labels.remove(last);
+                        for (File f : found) {
+                            File parent = f.getParentFile();
+                            items.add(f);
+                            labels.add(f.getName() + "  —  " + (parent != null ? parent.getName() : "") + "/");
+                        }
+                        if (found.isEmpty()) { items.add(ext); labels.add("No place files found. Tap to browse the SD card…"); }
+                        adapter.notifyDataSetChanged();
+                    }
+                });
+            }
+        }, "place-search").start();
     }
 
-    private static void collect(File d, List<File> out, int depth) {
+    private int scanId;
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // files copied or downloaded while the app was in the background show up when coming back
+        if (adapter == null || !started) { started = true; return; }
+        if (dir != null) showDir(dir); else showPlaces();
+    }
+
+    private boolean started;
+
+    private static void collect(File d, List<File> out, int depth, int[] budget) {
         File[] fs = d.listFiles();
         if (fs == null) return;
         for (File f : fs) {
-            if (f.isDirectory()) { if (depth > 1) collect(f, out, depth - 1); }
-            else if (isPlace(f) && !out.contains(f)) out.add(f);
+            if (--budget[0] < 0) return;
+            String n = f.getName();
+            if (n.startsWith(".") || n.equals("LOST.DIR")) continue;
+            if (f.isDirectory()) { if (depth > 1) collect(f, out, depth - 1, budget); }
+            else if (isPlace(f)) out.add(f);
         }
     }
 
+    /**
+     * A place or model file: by name (also when a download added to it, as in "game.rbxl.txt" or "game.rbxl(1)"),
+     * or, for files saved with a generic name (.bin, .txt, .xml, .dat, no extension), by what the file starts with.
+     */
     static boolean isPlace(File f) {
         String n = f.getName().toLowerCase(Locale.US);
-        return n.endsWith(".rbxl") || n.endsWith(".rbxlx") || n.endsWith(".rbxm") || n.endsWith(".rbxmx");
+        if (n.indexOf(".rbxl") >= 0 || n.indexOf(".rbxm") >= 0) return true;
+        int dot = n.lastIndexOf('.');
+        String ext = dot < 0 ? "" : n.substring(dot + 1);
+        if (!(ext.equals("") || ext.equals("bin") || ext.equals("txt") || ext.equals("xml") || ext.equals("dat")
+                || ext.equals("tmp") || ext.equals("download") || ext.equals("htm"))) return false;
+        long len = f.length();
+        if (len < 32 || len > 64L << 20) return false;
+        java.io.InputStream in = null;
+        try {
+            in = new java.io.FileInputStream(f);
+            byte[] head = new byte[128];
+            int got = 0, r;
+            while (got < head.length && (r = in.read(head, got, head.length - got)) > 0) got += r;
+            String h = new String(head, 0, got, "ISO-8859-1");
+            return h.indexOf("<roblox") >= 0;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (in != null) try { in.close(); } catch (Exception ignored) { }
+        }
     }
 
     private void showDir(File d) {

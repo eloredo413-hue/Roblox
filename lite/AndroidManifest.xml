@@ -28,13 +28,25 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.rbxl" />
+                <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\..*\\.rbxl" />
+                <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\..*\\..*\\.rbxl" />
+                <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\..*\\..*\\..*\\.rbxl" />
                 <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\.rbxlx" />
+                <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\..*\\.rbxlx" />
+                <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\..*\\..*\\.rbxlx" />
+                <data android:scheme="file" android:host="*" android:mimeType="*/*" android:pathPattern=".*\\..*\\..*\\..*\\.rbxlx" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="file" android:host="*" android:pathPattern=".*\\.rbxl" />
+                <data android:scheme="file" android:host="*" android:pathPattern=".*\\..*\\.rbxl" />
+                <data android:scheme="file" android:host="*" android:pathPattern=".*\\..*\\..*\\.rbxl" />
+                <data android:scheme="file" android:host="*" android:pathPattern=".*\\..*\\..*\\..*\\.rbxl" />
                 <data android:scheme="file" android:host="*" android:pathPattern=".*\\.rbxlx" />
+                <data android:scheme="file" android:host="*" android:pathPattern=".*\\..*\\.rbxlx" />
+                <data android:scheme="file" android:host="*" android:pathPattern=".*\\..*\\..*\\.rbxlx" />
+                <data android:scheme="file" android:host="*" android:pathPattern=".*\\..*\\..*\\..*\\.rbxlx" />
             </intent-filter>
         </activity>
     </application>

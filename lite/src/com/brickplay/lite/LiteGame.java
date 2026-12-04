@@ -214,7 +214,7 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
         new AlertDialog.Builder(this).setTitle("Help").setMessage(
                 "Walk: drag the stick (bottom left), or use the d-pad.\n"
                 + "Jump: the button bottom right, or the d-pad centre, search or volume up.\n"
-                + "Camera: drag anywhere else. Zoom out: volume down.\n"
+                + "Camera: drag anywhere else. Zoom: hold the + and - magnifier buttons (or volume down to zoom out).\n"
                 + "Tap a brick to click it. Chat: Menu key or the bar at the bottom (/reset to respawn).")
                 .setPositiveButton("OK", null).show();
     }

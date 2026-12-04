@@ -66,7 +66,7 @@ images, smooth terrain (from 2015 on), sounds from places, tools.
 but draws with fixed-function OpenGL ES 1.0 (VBOs when the GPU has ES 1.1), lighting is baked into the vertex
 colours, and shadows are a soft blob under the character. The controls work with one finger, since Android 1.5
 has no multitouch: thumbstick bottom-left, jump bottom-right (slide onto it from the stick), drag elsewhere to
-turn the camera. Hardware keys also work: d-pad/trackball walks; centre, search, camera or volume-up jumps;
+turn the camera, hold the + / - magnifier buttons (left of jump) to zoom in and out. Hardware keys also work: d-pad/trackball walks; centre, search, camera or volume-up jumps;
 volume-down zooms out; Menu opens chat (`/reset` respawns); Back leaves.
 
 Lite looks and plays like 2006-2007: a start screen styled like a games website of that time, a flat grey menu
@@ -82,6 +82,10 @@ thousand bricks load: the XML is read straight from the file's bytes (no copy of
 physics properties nothing uses are not kept, and the 3D meshes are written into buffers of exactly the right
 size. Very large places can still run out of memory, and the app says so instead of crashing. Lua scripts and
 studs can be turned off on the start screen. Opening a `.rbxl` from a file manager also works.
+
+The Places list searches the whole SD card (in the background, refreshed when you come back to the app), and
+also finds places whose name a download changed, such as `game.rbxl.txt`, or saved as `.bin` / `.txt` / `.xml`
+(recognised by what the file starts with).
 
     ANDROID_HOME=/path/to/sdk ANDROID15_JAR=/path/to/android-1.5/android.jar ./build_lite.sh
                                                  # -> build-lite/BrickPlayLite.apk

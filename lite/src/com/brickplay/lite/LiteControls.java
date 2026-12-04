@@ -25,7 +25,29 @@ final class LiteControls extends View {
     private int pressedMenu = -1;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
-    private int mode; // 0 none, 1 stick, 2 jump, 3 camera
+    private int mode; // 0 none, 1 stick, 2 jump, 3 camera, 4 menu, 5 zoom
+    private int zoomDir; // while a zoom button is held: 1 in, -1 out
+
+    // zoom buttons (2007-style magnifiers), side by side left of the jump button
+    private float zoomS() { return 30 * dp; }
+    private float zoomX(int i) { return jumpCx() - jumpR() - 14 * dp - (2 - i) * (zoomS() + 6 * dp); }
+    private float zoomY() { return getHeight() - chatH() - 10 * dp - zoomS(); }
+    /** 1 = zoom in button, -1 = zoom out, 0 = neither. */
+    private int zoomAt(float x, float y) {
+        float m = 4 * dp;
+        if (y < zoomY() - m || y > zoomY() + zoomS() + m) return 0;
+        for (int i = 0; i < 2; i++) if (x > zoomX(i) - m && x < zoomX(i) + zoomS() + m) return i == 0 ? 1 : -1;
+        return 0;
+    }
+
+    /** Zooms a little every frame-ish while a zoom button is held. */
+    private final Runnable zoomTick = new Runnable() {
+        public void run() {
+            if (zoomDir == 0) return;
+            input.addZoom(zoomDir > 0 ? 1.06f : 1 / 1.06f);
+            postDelayed(this, 33);
+        }
+    };
     private float lastX, lastY, downX, downY;
     private long downTime;
     private float stickX, stickY;
@@ -68,6 +90,7 @@ final class LiteControls extends View {
                 downX = lastX = x; downY = lastY = y;
                 downTime = SystemClock.uptimeMillis();
                 if (menuAt(x, y) >= 0) { mode = 4; pressedMenu = menuAt(x, y); }
+                else if (zoomAt(x, y) != 0) { mode = 5; zoomDir = zoomAt(x, y); removeCallbacks(zoomTick); zoomTick.run(); }
                 else if (dist(x, y, stickCx(), stickCy()) < stickR() * 1.4f) { mode = 1; stick(x, y); }
                 else if (dist(x, y, jumpCx(), jumpCy()) < jumpR() * 1.5f) { mode = 2; input.jump = true; }
                 else mode = 3;
@@ -94,6 +117,8 @@ final class LiteControls extends View {
                     else buttons.leave();
                 }
                 pressedMenu = -1;
+                zoomDir = 0;
+                removeCallbacks(zoomTick);
                 mode = 0;
                 stickX = stickY = 0;
                 input.joyX = input.joyY = 0;
@@ -156,6 +181,25 @@ final class LiteControls extends View {
             p.setColor(pressedMenu == i ? 0xC0505050 : 0x96787878);
             c.drawRect(l, 0, l + menuW(), menuH(), p);
             c.drawText(MENU[i], l + menuW() / 2, menuH() - 6 * dp, text);
+        }
+        // zoom buttons: grey squares with a magnifier, "+" zooms in, "-" zooms out
+        for (int i = 0; i < 2; i++) {
+            float zx = zoomX(i), zy = zoomY(), zs = zoomS();
+            boolean held = zoomDir == (i == 0 ? 1 : -1);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(held ? 0xC0505050 : 0x96787878);
+            c.drawRect(zx, zy, zx + zs, zy + zs, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(2 * dp);
+            p.setColor(0xFFFFFFFF);
+            float cx = zx + zs * 0.42f, cy = zy + zs * 0.42f, r = zs * 0.24f;
+            c.drawCircle(cx, cy, r, p);
+            p.setStrokeWidth(3 * dp);
+            c.drawLine(cx + r * 0.7f, cy + r * 0.7f, zx + zs * 0.84f, zy + zs * 0.84f, p);
+            p.setStrokeWidth(1.6f * dp);
+            c.drawLine(cx - r * 0.55f, cy, cx + r * 0.55f, cy, p);
+            if (i == 0) c.drawLine(cx, cy - r * 0.55f, cx, cy + r * 0.55f, p);
+            p.setStyle(Paint.Style.FILL);
         }
         // player list, top-right
         text.setTextAlign(Paint.Align.RIGHT);
