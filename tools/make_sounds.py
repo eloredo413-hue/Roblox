@@ -2,8 +2,9 @@
 """Synthesises the game's sound effects into app/assets/sfx/*.wav (22050 Hz, 16-bit mono).
 
 Every sound is made here from oscillators, noise and filters, in the spirit of the old 2007-2013 character
-sounds (a button-like click on jumping, a swoosh while falling, a thud on landing, minifig-like footsteps, a
-spring boing, a short "uh" grunt on dying). None of them is a copy of another game's recording.
+sounds (a button-like click on jumping, a swoosh while falling, a thud, a hit, looping minifig-like footsteps,
+a short "uh" grunt on dying). They are only stand-ins: the app uses the player's own copies of the classic
+sound files instead when they are put in BrickPlay/sounds/ on the phone (see Sfx.java). None of them is a copy of another game's recording.
 Run: python3 tools/make_sounds.py
 """
 import math
@@ -127,6 +128,18 @@ def step(pitch):
     return out
 
 
+# running: minifig footsteps, made to loop (two taps per loop)
+def run():
+    c = n(0.56)
+    out = [0.0] * c
+    for start, pitch in ((0, 1500), (n(0.28), 1250)):
+        tap = step(pitch)
+        for i, v in enumerate(tap):
+            if start + i < c:
+                out[start + i] += v
+    return out
+
+
 # trampoline: a springy boing
 def boing():
     c = n(0.42)
@@ -179,9 +192,7 @@ if __name__ == '__main__':
     write('swoosh', swoosh(), 0.55)
     write('land', land(), 0.75)
     write('hit', hit(), 0.85)
-    write('step1', step(1500), 0.35)
-    write('step2', step(1250), 0.35)
-    write('boing', boing(), 0.7)
+    write('run', run(), 0.4)
     write('die', die(), 0.9)
     write('click', click(), 0.5)
     print('wrote', sorted(os.listdir(OUT)))

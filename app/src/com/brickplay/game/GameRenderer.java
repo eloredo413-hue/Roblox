@@ -49,20 +49,26 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             "  v_col = vec4(a_col.rgb * u_tint.rgb * light, a_col.a * u_tint.a);\n" +
             "  v_uv = a_uv;\n" +
             "  v_n = n;\n" +
-            "  v_view = u_eye - wp.xyz;\n" +
+            "  vec3 eye = u_eye - wp.xyz;\n" +
+            // scaled down so the fragment shader can square it at low precision: |eye| up to 5000 studs stays
+            // under 16384 when squared (a medium-precision float overflowed beyond ~250 studs: flashing pixels)
+            "  v_view = eye * (1.0 / 48.0);\n" +
             "  v_lit = smoothstep(0.0, 0.15, diff) * u_day * (1.0 - u_unlit);\n" +
-            "  float d = length(v_view);\n" +
+            "  float d = length(eye);\n" +
             "  v_fog = clamp((d - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0) * (1.0 - u_unlit * 0.5);\n" +
             "  gl_Position = u_vp * wp;\n" +
             "}\n";
     private static final String WORLD_FS =
-            "precision mediump float;\n" +
-            "uniform sampler2D u_tex; uniform vec3 u_fogColor; uniform vec3 u_sun; uniform float u_shine; uniform float u_shadowK;\n" +
+            // full precision where the GPU has it (texture coordinates of big parts need it too)
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n" +
+            "uniform sampler2D u_tex; uniform vec3 u_fogColor; uniform mediump vec3 u_sun; uniform float u_shine; uniform float u_shadowK;\n" +
             "varying vec4 v_col; varying vec2 v_uv; varying float v_fog; varying vec3 v_n; varying vec3 v_view; varying float v_lit;\n" +
             "void main() {\n" +
             "  vec3 c = texture2D(u_tex, v_uv).rgb * 1.25 * v_col.rgb;\n" +
-            "  vec3 h = normalize(normalize(v_view) + u_sun);\n" +
-            "  float s = max(dot(normalize(v_n), h), 0.0);\n" +
+            "  vec3 e = v_view * inversesqrt(max(dot(v_view, v_view), 1e-4));\n" +
+            "  vec3 h = e + u_sun;\n" +
+            "  h *= inversesqrt(max(dot(h, h), 1e-4));\n" +
+            "  float s = clamp(dot(normalize(v_n), h), 0.0, 1.0);\n" +
             "  s *= s; s *= s; s *= s; s *= s; s *= s; s *= s;\n" + // ^64: a small highlight, not a glare
             "  c += vec3(0.16 * s * v_lit * u_shine);\n" +
             "  float a = u_shadowK < 0.0 ? v_col.a : 1.0 - u_shadowK * v_lit * (1.0 - v_fog);\n" +

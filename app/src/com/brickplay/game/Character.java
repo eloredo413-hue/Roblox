@@ -47,6 +47,10 @@ public final class Character {
             { 164 / 255f, 189 / 255f, 71 / 255f }, { 164 / 255f, 189 / 255f, 71 / 255f }, { 245 / 255f, 205 / 255f, 48 / 255f },
     };
     public boolean climbing;
+    /** Horizontal speed actually moved in the last step (studs/s). */
+    public float moveSpeed;
+    /** In the air only because of a landing bounce (not a jump or a fall). */
+    public boolean bouncing;
     /** Part indices touched this frame and the limb that touched each one. */
     public final java.util.HashMap<Integer, Integer> touching = new java.util.HashMap<Integer, Integer>();
     /** Part stood on (index), or -1. */
@@ -104,6 +108,7 @@ public final class Character {
     public void respawn() {
         x = world.spawnX; y = world.spawnY + 0.5f; z = world.spawnZ;
         vx = vy = vz = 0;
+        bouncing = false;
         dead = false;
         deathTime = 0;
         grounded = false;
@@ -197,6 +202,7 @@ public final class Character {
                 vy = jumpPower;
                 grounded = false;
                 events |= EV_JUMP;
+                bouncing = false;
                 jumpedThisAir = true;
                 pose = POSE_JUMP;
                 if (e06) {
@@ -231,6 +237,7 @@ public final class Character {
         if (!grounded) groundPart = -1;
         // how fast it really moved (walls hold it back), for the 2006 climbing
         float realSpeed = (float) Math.sqrt((x - ox) * (x - ox) + (z - oz) * (z - oz)) / dt;
+        moveSpeed = realSpeed;
         if (e06) {
             blockedFor = len > 0.05f && realSpeed < walkSpeed * 0.35f ? blockedFor + dt : 0;
             glideWall();
@@ -239,12 +246,13 @@ public final class Character {
         if (!grounded) {
             airTime += dt;
             if (vy < -2) fallSpeed = Math.max(fallSpeed, -vy);
-            if (airTime > 0.15f && pose != POSE_JUMP && !climbing && vy < 0) {
+            // (a landing bounce is not a fall: the arms go on coming down, as in the 2007 animation script)
+            if (airTime > 0.15f && pose != POSE_JUMP && !climbing && vy < 0 && !bouncing) {
                 if (pose != POSE_FALL) events |= EV_FALL;
                 pose = POSE_FALL;
             }
         } else {
-            if (!wasGrounded) landed(Math.max(fallSpeed, fallingAt));
+            if (!wasGrounded) { bouncing = false; landed(Math.max(fallSpeed, fallingAt)); }
             airTime = 0;
             fallSpeed = 0;
             jumpedThisAir = false;
@@ -315,12 +323,14 @@ public final class Character {
                 // the landing bounce: back up with 3/4 of the speed it landed with
                 vy = fall * 0.75f;
                 grounded = false;
+                bouncing = true;
             }
         } else {
             jumpBlockedUntil = clock + 0.5f;
             if (fall > 200f) {
                 vy = fall * 0.75f; // springs back up off a very fast landing
                 grounded = false;
+                bouncing = true;
             } else landedAt = clock;
         }
     }

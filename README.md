@@ -24,8 +24,12 @@ to delete it. A game runs in its own process, which ends when you leave, so all 
 
 Character: physics after the 2013 humanoid (turning, landing sink and bounce, a short pause before the next jump,
 climbing any ledge-like steps and trusses), the 2007-style limb animation, bevelled body parts, and sound effects.
-The sound effects are made from scratch by `tools/make_sounds.py`: they are in the spirit of the old sounds, not
-copies of them.
+Sounds play like the classic avatar's: a click on jumping, a whoosh while falling, looping footsteps while running,
+a sound on dying. **Classic sound files:** the app doesn't include any, but it uses yours if you copy them to
+`BrickPlay/sounds/` on the phone with their usual names: `button.wav` (jump), `swoosh.wav` (falling),
+`bfsl-minifigfoots1.mp3` (running), `uuhhh.mp3` or `oof.ogg` (dying). On a PC with the old client installed they
+are in its `content/sounds` folder. Any sound not found there uses the app's own stand-in, made by
+`tools/make_sounds.py`.
 
 ## Lua scripts
 
