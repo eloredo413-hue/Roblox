@@ -19,10 +19,12 @@ import android.widget.TextView;
 
 import com.brickplay.game.Character;
 import com.brickplay.game.Input;
+import com.brickplay.game.Sfx;
 import com.brickplay.io.Instance;
 import com.brickplay.io.PlaceLoader;
 import com.brickplay.script.ScriptEngine;
 import com.brickplay.world.CollisionWorld;
+import com.brickplay.world.LegacyTerrain;
 import com.brickplay.world.World;
 import com.brickplay.world.WorldBuilder;
 
@@ -32,7 +34,7 @@ import java.io.InputStream;
 import java.util.Iterator;
 
 /** Loads a place on a background thread, then shows it with the fixed-function renderer and one-finger controls. */
-public final class LiteGame extends Activity implements ScriptEngine.Host, LiteRenderer.Listener {
+public final class LiteGame extends Activity implements ScriptEngine.Host, LiteRenderer.Listener, LiteControls.Buttons {
     static final String EXTRA_ASSET = "asset";
     private FrameLayout root;
     private TextView loading;
@@ -43,6 +45,7 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
     private final Input input = new Input();
     private volatile boolean destroyed;
     private boolean keyJump;
+    private Sfx sfx;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -62,6 +65,8 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
         SharedPreferences prefs = getSharedPreferences(LiteMain.PREFS, MODE_PRIVATE);
         final boolean studs = prefs.getBoolean(LiteMain.PREF_STUDS, true);
         final boolean scripts = prefs.getBoolean(LiteMain.PREF_SCRIPTS, true);
+        sfx = new Sfx(this);
+        sfx.enabled = prefs.getBoolean(LiteMain.PREF_SOUND, true);
         final Intent intent = getIntent();
         new Thread(new Runnable() {
             public void run() { load(intent, studs, scripts); }
@@ -89,11 +94,13 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
             data = null;
             dropSavedCharacters(tree);
             status("Building bricks…");
+            LegacyTerrain.maxParts = 6000; // old voxel terrain: kept small enough for a 16 MB phone
             final World world = WorldBuilder.build(tree, studs, !scriptsOn);
             if (world.parts.isEmpty()) throw new IllegalStateException("This place has no parts in its Workspace.");
             status("Building collision (" + world.parts.size() + " parts)…");
             final CollisionWorld col = new CollisionWorld(world.parts);
             final Character player = new Character(world, col);
+            player.era = Character.ERA_2006; // the 2006 physics
             ScriptEngine se = null;
             if (scriptsOn) {
                 status("Starting scripts…");
@@ -148,8 +155,11 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
         engine = scripts;
         gl = new GLSurfaceView(this);
         renderer = new LiteRenderer(world, col, mesh, player, scripts, input, this);
+        renderer.sfx = sfx;
         gl.setRenderer(renderer);
         controls = new LiteControls(this, input);
+        controls.buttons = this;
+        controls.sfx = sfx;
         root.removeAllViews();
         root.addView(gl, new FrameLayout.LayoutParams(-1, -1));
         root.addView(controls, new FrameLayout.LayoutParams(-1, -1));
@@ -170,7 +180,21 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (sfx != null) sfx.release();
         super.onDestroy();
+        // the game runs in its own process: ending it gives all of the place's memory back at once
+        if (isFinishing()) android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
+    public void leave() { confirmLeave(); }
+
+    public void help() {
+        new AlertDialog.Builder(this).setTitle("Help").setMessage(
+                "Walk: drag the stick (bottom left), or use the d-pad.\n"
+                + "Jump: the button bottom right, or the d-pad centre, search or volume up.\n"
+                + "Camera: drag anywhere else. Zoom out: volume down.\n"
+                + "Tap a brick to click it. Chat: Menu key or the bar at the bottom (/reset to respawn).")
+                .setPositiveButton("OK", null).show();
     }
 
     // ------------------------------------------------------------------ keys: d-pad walks, centre/search/camera jumps
@@ -212,7 +236,7 @@ public final class LiteGame extends Activity implements ScriptEngine.Host, LiteR
                 }).setNegativeButton("Cancel", null).show();
     }
 
-    private void chat() {
+    public void chat() {
         final EditText box = new EditText(this);
         box.setSingleLine(true);
         new AlertDialog.Builder(this).setTitle("Chat (/reset to respawn)").setView(box)

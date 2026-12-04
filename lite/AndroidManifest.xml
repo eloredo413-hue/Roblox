@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.brickplay.lite"
-    android:versionCode="1"
-    android:versionName="1.0-lite">
+    android:versionCode="2"
+    android:versionName="1.1-lite">
 
     <uses-sdk android:minSdkVersion="3" android:targetSdkVersion="3" />
 
@@ -20,6 +20,7 @@
         </activity>
 
         <activity android:name="com.brickplay.lite.LiteGame"
+            android:process=":game"
             android:screenOrientation="landscape"
             android:configChanges="orientation|keyboardHidden" />
     </application>

@@ -274,37 +274,34 @@ public final class TexPixels {
     }
 
     /**
-     * Head texture: the classic simple smile, stretched tall. Two upright oval eyes and one thick curved
-     * mouth that thins toward rounded ends; everything else is plain skin (tinted by the head colour).
+     * Head texture: the classic smile. Two tall oval eyes and one even, round-ended smile line (an arc of a circle),
+     * drawn a little taller than wide as the old face sat on the head; everything else, out to every edge, is plain
+     * skin (tinted by the head colour), so the sides of the head show nothing but skin.
      */
     private static int[] face() {
         int n = 128, ss = 4;
         int[] p = new int[n * n];
-        final float cx = 64, ux = 40f, uy = 54f, y0 = 62;     // face units: x half-width 36 px, taller in y
-        final float R = 0.95f, ccy = -0.55f, th0 = (float) Math.acos(0.70);
+        final float eyeX = 16.5f, eyeY = 47f, eyeRx = 5.4f, eyeRy = 11.5f;
+        final float mcx = 64f, mcy = 44f, mR = 43f, mHalf = 2.9f;
+        final float endCos = 0.69f, thEnd = (float) Math.acos(endCos);
         for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++) {
                 int ink = 0;
                 for (int sy = 0; sy < ss; sy++)
                     for (int sx = 0; sx < ss; sx++) {
-                        float u = (x + (sx + 0.5f) / ss - cx) / ux, v = (y + (sy + 0.5f) / ss - y0) / uy;
+                        float fx = x + (sx + 0.5f) / ss, fy = y + (sy + 0.5f) / ss;
                         boolean on = false;
-                        // eyes: two upright ovals
                         for (int k = -1; k <= 1; k += 2) {
-                            float ex = k * 0.42f, ey = -0.5f, rx = 0.15f, ry = 0.25f;
-                            float dx = (u - ex) / rx, dy = (v - ey) / ry;
+                            float dx = (fx - (64 + k * eyeX)) / eyeRx, dy = (fy - eyeY) / eyeRy;
                             if (dx * dx + dy * dy < 1f) on = true;
                         }
-                        // mouth: arc of a circle, nearest point clamped to the arc's ends
-                        float dx = u, dy = v - ccy;
+                        // the smile: distance to the arc (the lower part of a circle), round at its ends
+                        float dx = fx - mcx, dy = (fy - mcy) / 1.04f;
                         float th = (float) Math.atan2(dy, dx);
-                        if (th < th0) th = th0;
-                        if (th > (float) Math.PI - th0) th = (float) Math.PI - th0;
-                        float qx = R * (float) Math.cos(th), qy = ccy + R * (float) Math.sin(th);
-                        float dist = (float) Math.hypot(u - qx, v - qy);
-                        float end = Math.abs((float) Math.cos(th)) / 0.70f;
-                        float half = 0.11f - 0.055f * end * end;
-                        if (dist < half) on = true;
+                        if (th < thEnd) th = thEnd;
+                        if (th > (float) Math.PI - thEnd) th = (float) Math.PI - thEnd;
+                        float qx = mR * (float) Math.cos(th), qy = mR * (float) Math.sin(th);
+                        if (Math.hypot(dx - qx, dy - qy) < mHalf) on = true;
                         if (on) ink++;
                     }
                 float k = ink / (float) (ss * ss);

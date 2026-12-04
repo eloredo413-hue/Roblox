@@ -27,6 +27,8 @@ echo "== java (against $(basename "$(dirname "$API_JAR")"))"
   find lite/src "$OUT/gen" app/src/com/brickplay/io app/src/com/brickplay/world app/src/com/brickplay/script -name '*.java'
   echo app/src/com/brickplay/game/Character.java
   echo app/src/com/brickplay/game/Input.java
+  echo app/src/com/brickplay/game/Anim2007.java
+  echo app/src/com/brickplay/game/Sfx.java
   echo app/src/com/brickplay/render/TexPixels.java
 } > "$OUT/sources.txt"
 javac -encoding UTF-8 -source 8 -target 8 -nowarn -Xlint:none -bootclasspath "$API_JAR" -classpath "$LUAJ" \

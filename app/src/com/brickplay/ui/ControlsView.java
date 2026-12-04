@@ -44,6 +44,7 @@ public final class ControlsView extends View {
     private float downX, downY;
     private long downTime;
     private boolean camMoved;
+    public com.brickplay.game.Sfx sfx;
     private int pressedButton = 0; // 1 leave, 2 chat, 3 cancel, 4 confirm
 
     // layout
@@ -217,6 +218,7 @@ public final class ControlsView extends View {
                 if (id == buttonId) {
                     int b = pressedButton;
                     pressedButton = 0; buttonId = -1;
+                    if (sfx != null && b >= 1 && b <= 4) sfx.play(com.brickplay.game.Sfx.CLICK);
                     if (b == 1 && leaveRect.contains(x, y)) openLeaveDialog();
                     else if (b == 2 && chatRect.contains(x, y) && listener != null) listener.onChatPressed();
                     else if (b == 3 && cancelRect.contains(x, y)) closeLeaveDialog();
@@ -308,9 +310,11 @@ public final class ControlsView extends View {
     private void drawGreyButton(Canvas c, RectF r, String label, boolean pressed) {
         float rad = 3 * dp;
         p.setStyle(Paint.Style.FILL);
-        // flat grey, no gloss
-        p.setColor(pressed ? 0xE0686868 : 0xE0939393);
+        // grey, going slightly darker towards the bottom (no gloss)
+        int top = pressed ? 0xE0727272 : 0xE09C9C9C, bottom = pressed ? 0xE0565656 : 0xE0787878;
+        p.setShader(new LinearGradient(0, r.top, 0, r.bottom, top, bottom, Shader.TileMode.CLAMP));
         c.drawRoundRect(r, rad, rad, p);
+        p.setShader(null);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1 * dp);
         p.setColor(0xD0404040);
@@ -636,8 +640,9 @@ public final class ControlsView extends View {
 
     private void drawDialogButton(Canvas c, RectF r, String label, boolean pressed, boolean primary) {
         float rad = 4 * dp;
-        int topCol = primary ? 0xFFF2F2F2 : 0xFF9A9A9A, botCol = primary ? 0xFFC8C8C8 : 0xFF6A6A6A;
-        if (pressed) { topCol = 0xFF8A8A8A; botCol = 0xFF5A5A5A; }
+        // both buttons the same grey (no white one)
+        int topCol = 0xFF9A9A9A, botCol = 0xFF6A6A6A;
+        if (pressed) { topCol = 0xFF7C7C7C; botCol = 0xFF545454; }
         p.setShader(new LinearGradient(0, r.top, 0, r.bottom, topCol, botCol, Shader.TileMode.CLAMP));
         c.drawRoundRect(r, rad, rad, p);
         p.setShader(null);
@@ -648,7 +653,7 @@ public final class ControlsView extends View {
         p.setStyle(Paint.Style.FILL);
         text.setTextAlign(Paint.Align.CENTER);
         text.setTextSize(19 * dp);
-        text.setColor(primary && !pressed ? 0xFF333333 : 0xFFFFFFFF);
+        text.setColor(0xFFFFFFFF);
         c.drawText(label, r.centerX(), r.centerY() + 7 * dp, text);
     }
 }

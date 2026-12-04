@@ -89,10 +89,21 @@ public final class WorldBuilder {
         for (Instance c : in.children) {
             String cls = c.className;
             if (cls.equals("Camera") || cls.equals("Tool") || cls.equals("HopperBin")) continue;
-            if (cls.equals("Terrain")) { world.skippedTerrain++; continue; }
+            if (cls.equals("Terrain")) {
+                if (LegacyTerrain.build(c, world) == 0 && hasSmoothTerrain(c)) world.skippedTerrain++;
+                continue;
+            }
             if (isPart(cls)) addPart(c, false);
             walk(c);
         }
+    }
+
+    /** Whether a Terrain object holds the newer smooth terrain, which is not drawn. */
+    private static boolean hasSmoothTerrain(Instance t) {
+        Object o = t.get("SmoothGrid");
+        if (o instanceof byte[]) return ((byte[]) o).length > 8;
+        if (o instanceof String) return ((String) o).length() > 8;
+        return false;
     }
 
     static boolean isPart(String cls) {

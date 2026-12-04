@@ -6,7 +6,9 @@ import android.opengl.GLU;
 import android.opengl.GLUtils;
 import android.os.SystemClock;
 
+import com.brickplay.game.Anim2007;
 import com.brickplay.game.Character;
+import com.brickplay.game.Sfx;
 import com.brickplay.game.Input;
 import com.brickplay.render.TexPixels;
 import com.brickplay.script.ScriptEngine;
@@ -58,7 +60,9 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
     private final CollisionWorld.IntList cand = new CollisionWorld.IntList();
     private final int[] hit = new int[1];
     private boolean scriptsStarted;
-    private float airTime, airBlend, groundY;
+    private float groundY;
+    private final Anim2007 anim = new Anim2007();
+    Sfx sfx;
     private long lastLook;
     private final float[] sky;
 
@@ -245,10 +249,8 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
             camYaw += diff * Math.min(1f, dt * 1.4f * player.walkAmount) * (Math.abs(jy) > Math.abs(jx) * 0.6f ? 1f : 0.35f);
         }
         if (camDist < 1.0f && !player.dead) player.yaw = camYaw;
-        boolean airNow = !player.grounded && !player.dead && !player.climbing;
-        airTime = airNow ? airTime + dt : 0;
-        float target = airNow && (airTime > 0.15f || player.vy > 4f) ? 1f : 0f;
-        airBlend += (target - airBlend) * Math.min(1f, dt * (target > airBlend ? 12f : 16f));
+        anim.update(dt, player.pose, player.era == Character.ERA_2006, player.dead);
+        if (sfx != null) sfx.character(player);
     }
 
     private static float wrap(float a) {
@@ -456,10 +458,6 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
     private void drawCharacter(GL10 gl) {
         if (cubePos == null) buildCube();
         Character c = player;
-        float t = SystemClock.uptimeMillis() / 1000f;
-        float swing = (float) Math.sin(c.walkPhase) * 0.75f * c.walkAmount;
-        float idle = (float) Math.sin(t * 1.6f) * 0.05f * (1f - c.walkAmount);
-        float climb = c.climbing ? (float) Math.sin(t * 9f) : 0;
         gl.glVertexPointer(3, GL10.GL_FLOAT, 0, cubePos);
         for (int i = 0; i < 6; i++) {
             float[] L = LIMBS[i];
@@ -485,22 +483,11 @@ final class LiteRenderer implements GLSurfaceView.Renderer {
             gl.glBindTexture(GL10.GL_TEXTURE_2D, head ? faceTex : tex[Materials.TEX_SMOOTH]);
 
             gl.glPushMatrix();
-            gl.glTranslatef(c.x, c.y, c.z);
+            gl.glTranslatef(c.x, c.y + (c.dead ? 0 : c.sinkY), c.z);
             if (c.dead) { float[] d = c.debris[i]; gl.glTranslatef(d[0], d[1], d[2]); }
             gl.glRotatef((float) Math.toDegrees(c.yaw), 0, 1, 0);
-            float angle = 0;
-            if (c.climbing) {
-                if (i == 1) angle = 140f + 30f * climb;
-                if (i == 2) angle = 140f - 30f * climb;
-                if (i == 3) angle = -20f * climb;
-                if (i == 4) angle = 20f * climb;
-            } else {
-                float k = c.dead ? 0 : airBlend, w = 1f - k;
-                if (i == 1) angle = 180f * k + w * (float) Math.toDegrees(swing + idle);
-                if (i == 2) angle = 180f * k + w * (float) Math.toDegrees(-swing - idle);
-                if (i == 3) angle = w * (float) Math.toDegrees(-swing);
-                if (i == 4) angle = w * (float) Math.toDegrees(swing);
-            }
+            if (!c.dead && c.tiltDeg != 0) gl.glRotatef(-c.tiltDeg, 1, 0, 0);
+            float angle = i >= 1 && i <= 4 ? (float) Math.toDegrees(anim.angle[i - 1]) : 0;
             gl.glTranslatef(L[3], L[6], L[5]);
             if (c.dead) {
                 float[] d = c.debris[i];

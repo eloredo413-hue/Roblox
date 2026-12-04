@@ -54,7 +54,8 @@ public final class MainActivity extends Activity {
     public static final String PREF_SHADOWS = "stencilShadows";
     public static final String PREF_SCRIPTS = "runScripts";
     public static final String PREF_HEAD = "avatarHead", PREF_TORSO = "avatarTorso", PREF_LEGS = "avatarLegs";
-    public static final String VERSION = "2.2";
+    public static final String PREF_SOUND = "sound";
+    public static final String VERSION = "2.3";
     private static final int PERM = 2;
 
     private SharedPreferences prefs;
@@ -87,7 +88,7 @@ public final class MainActivity extends Activity {
 
         if (Build.VERSION.SDK_INT >= 23
                 && checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] { Manifest.permission.READ_EXTERNAL_STORAGE }, PERM);
+            requestPermissions(new String[] { Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE }, PERM);
         }
         showHome();
 
@@ -258,7 +259,17 @@ public final class MainActivity extends Activity {
             @Override
             public void onItemClick(AdapterView<?> p, View v, int pos, long id) { play(shown.get(pos)); }
         });
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> p, View v, int pos, long id) {
+                File f = shown.get(pos).file;
+                if (f == null) { showText("Built-in place", "Built-in places are part of the app and can't be deleted."); return true; }
+                confirmDelete(f, new Runnable() { public void run() { showPlaces(); } });
+                return true;
+            }
+        });
         col.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (!shown.isEmpty()) col.addView(text("Press and hold a place to delete its file.", 12, 0xFFD8E2F4, false));
         if (shown.isEmpty()) col.addView(text("No places found. Use Open File, or copy files to " + mapsDir().getAbsolutePath(), 14, Color.WHITE, false));
         Button open = button("Open File…");
         open.setOnClickListener(new View.OnClickListener() {
@@ -409,6 +420,15 @@ public final class MainActivity extends Activity {
                 else play(new Entry(f.getName(), null, f));
             }
         });
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> p, View v, int pos, long id) {
+                File f = items.get(pos);
+                if (f == null || f.isDirectory()) return false;
+                confirmDelete(f, new Runnable() { public void run() { showBrowser(dir); } });
+                return true;
+            }
+        });
         col.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         Button other = button("Use another app's file picker…");
         other.setOnClickListener(new View.OnClickListener() {
@@ -445,6 +465,7 @@ public final class MainActivity extends Activity {
         box.addView(setting("Run Lua scripts", PREF_SCRIPTS, true));
         box.addView(setting("Stencil shadows", PREF_SHADOWS, true));
         box.addView(setting("Classic studs on plain plastic parts", PREF_STUDS, true));
+        box.addView(setting("Sounds", PREF_SOUND, true));
         box.addView(setting("Show frame rate", PREF_FPS, false));
         new AlertDialog.Builder(this).setTitle("Settings").setView(box).setPositiveButton("Done", null).show();
     }
@@ -599,6 +620,26 @@ public final class MainActivity extends Activity {
         bg.setStroke(Math.max(1, (int) dp), 0xFF0E2D66);
         b.setBackgroundDrawable(bg);
         return b;
+    }
+
+    /** Asks, then deletes a place file from the phone; refresh runs afterwards to redraw the list. */
+    private void confirmDelete(final File f, final Runnable refresh) {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete this file?")
+                .setMessage(f.getName() + "\n" + (f.length() / 1024) + " KB · " + f.getParent()
+                        + "\n\nIt is removed from the phone for good.")
+                .setPositiveButton("Delete", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        if (!f.delete() && f.exists()) {
+                            showText("Couldn't delete", "The phone didn't allow deleting " + f.getName()
+                                    + ". Give BrickPlay storage access in the phone's app settings, or delete it with a file manager.");
+                        }
+                        refresh.run();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void play(Entry e) {

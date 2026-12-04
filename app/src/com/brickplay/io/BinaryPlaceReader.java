@@ -106,6 +106,7 @@ public final class BinaryPlaceReader {
         Instance[] in = ci.inst;
         switch (type) {
             case 0x01: // String
+                if (prop.equals("ClusterGridV3")) { for (int i = 0; i < n; i++) in[i].props.put(prop, b.bytes()); break; }
                 for (int i = 0; i < n; i++) in[i].props.put(prop, b.string());
                 break;
             case 0x1D: // ProtectedString
@@ -247,6 +248,15 @@ public final class BinaryPlaceReader {
             return lo | (hi << 32);
         }
         void skip(int n) throws IOException { need(n); p += n; }
+        /** A string's raw bytes (binary data such as the legacy terrain grid). */
+        byte[] bytes() throws IOException {
+            int len = i32();
+            need(len);
+            byte[] r = new byte[len];
+            System.arraycopy(buf, p, r, 0, len);
+            p += len;
+            return r;
+        }
         String string() throws IOException {
             int len = i32();
             need(len);

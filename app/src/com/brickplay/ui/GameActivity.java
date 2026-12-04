@@ -49,6 +49,7 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
     private boolean shadowsOn;
     private boolean scriptsOn;
     private ScriptEngine engine;
+    private com.brickplay.game.Sfx sfx;
     static final float[] SUN = sun();
 
     private static float[] sun() {
@@ -191,8 +192,12 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
         gl.setEGLConfigChooser(new StencilConfigChooser(shadows != null, alpha));
         if (Build.VERSION.SDK_INT >= 11) gl.setPreserveEGLContextOnPause(true);
         renderer = new GameRenderer(world, col, mesh, shadows, player, scripts, input, this);
+        sfx = new com.brickplay.game.Sfx(this);
+        sfx.enabled = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).getBoolean(MainActivity.PREF_SOUND, true);
+        renderer.setSfx(sfx);
         gl.setRenderer(renderer);
         controls = new ControlsView(this, input, this);
+        controls.sfx = sfx;
         controls.engine = scripts;
         synchronized (pendingOutput) {
             for (String[] o : pendingOutput) controls.output(o[0], Integer.parseInt(o[1]));
@@ -203,7 +208,7 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
         root.addView(controls, new FrameLayout.LayoutParams(-1, -1));
         String note = "";
         if (world.skippedMeshes > 0) note = world.skippedMeshes + " custom meshes shown as blocks";
-        if (world.skippedTerrain > 0) note += (note.length() > 0 ? " · " : "") + "terrain not supported";
+        if (world.skippedTerrain > 0) note += (note.length() > 0 ? " · " : "") + "smooth terrain not supported";
         controls.note = note;
         noteUntil = System.currentTimeMillis() + 8000;
     }
@@ -350,7 +355,11 @@ public final class GameActivity extends Activity implements GameRenderer.Listene
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (sfx != null) sfx.release();
         super.onDestroy();
+        // The game runs in its own process (":game" in the manifest): ending it hands every byte the place used
+        // back to the phone, so opening one place after another never runs out of memory.
+        if (isFinishing()) android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     private void hideSystemUi() {

@@ -99,6 +99,7 @@ public final class XmlPlaceReader {
 
     private void storeProp(Instance in, String type, String name, String text, HashMap<String, String> f) {
         try {
+            if (name.equals("ClusterGridV3")) { in.props.put(name, com.brickplay.world.LegacyTerrain.base64(text)); return; }
             Object v = convert(type, text.trim(), f);
             if (type.equals("Ref")) {
                 String r = text.trim();

@@ -104,7 +104,11 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
     private Shader worldShader, skyShader;
     private int uVp, uModel, uSun, uEye, uTint, uUnlit, uFog, uFogColor, uAmb, uDay, uTex, uShine, uSunF, uShadowK;
     private int sVp, sTop, sHorizon;
-    private int cubeVbo, headVbo, headVerts, skyVbo, skyVerts;
+    private int cubeVbo, headVbo, headVerts, skyVbo, skyVerts, torsoBevelVbo, limbBevelVbo, bevelVerts;
+    private final Anim2007 anim = new Anim2007();
+    private Sfx sfx;
+
+    public void setSfx(Sfx s) { sfx = s; }
 
     private final float[] proj = new float[16], view = new float[16], vp = new float[16], model = new float[16];
     private final float[] tmp = new float[16], skyVp = new float[16], ident = new float[16], invVp = new float[16];
@@ -184,6 +188,8 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
         }
         cubeVbo = makeCube();
+        torsoBevelVbo = makeBevelBox(2f, 2f, 1f);
+        limbBevelVbo = makeBevelBox(1f, 2f, 1f);
         makeHead();
         makeSky();
         GLES20.glEnable(GLES20.GL_DEPTH_TEST);
@@ -202,7 +208,7 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         width = Math.max(1, w); height = Math.max(1, h);
         GLES20.glViewport(0, 0, width, height);
         float far = Math.max(2000f, world.fogEnd + 100f);
-        Matrix.perspectiveM(proj, 0, 70f, (float) width / height, 0.5f, Math.min(far, 5000f));
+        Matrix.perspectiveM(proj, 0, 65f, (float) width / height, 0.5f, Math.min(far, 5000f));
         // infinite far plane: shadow volumes are extruded to infinity (w = 0) and must not be clipped
         proj[10] = -1f + 1e-6f;
         proj[14] = -2f * 0.5f;
@@ -251,14 +257,9 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             if (engine.collisionDirty) { engine.collisionDirty = false; col.rebuildDynamic(); }
         }
         if (camDist < 1.0f && !player.dead) player.yaw = camYaw;
-        // jump pose: only once really airborne (not on every little step or bump), eased in and out
-        boolean airNow = !player.grounded && !player.dead && !player.climbing;
-        airTime = airNow ? airTime + dt : 0;
-        float target = airNow && (airTime > 0.15f || player.vy > 4f) ? 1f : 0f;
-        airBlend += (target - airBlend) * Math.min(1f, dt * (target > airBlend ? 12f : 16f));
+        anim.update(dt, player.pose, player.era == Character.ERA_2006, player.dead);
+        if (sfx != null) sfx.character(player); else player.events = 0;
     }
-
-    private float airTime, airBlend;
 
     /** Tap on the 3D view: find the part under the finger for click detectors. */
     private void click(float sx, float sy) {
@@ -445,12 +446,16 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         GLES20.glStencilFunc(GLES20.GL_ALWAYS, 0, 0xFF);
         GLES20.glStencilOpSeparate(GLES20.GL_BACK, GLES20.GL_KEEP, GLES20.GL_INCR_WRAP, GLES20.GL_KEEP);
         GLES20.glStencilOpSeparate(GLES20.GL_FRONT, GLES20.GL_KEEP, GLES20.GL_DECR_WRAP, GLES20.GL_KEEP);
+        // volumes pushed a little deeper, so their caps never flicker against the surfaces they start from
+        // (the occasional flashing on phones with a shallow depth buffer)
+        GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL);
+        GLES20.glPolygonOffset(1.5f, 6f);
         shadows.draw(frustum);
         // moving things: extruded on the GPU, one matrix each
         dynShadows.begin(vp, sun);
         if (showChar && !player.dead) {
             for (int i = 0; i < 6; i++) {
-                limbMatrix(i, model);
+                limbMatrix(i, model, true);
                 float[] L = LIMBS[i];
                 dynShadows.draw(i == Character.HEAD ? Part.CYLINDER_Y : Part.BLOCK, model, L[0], L[1], L[2]);
             }
@@ -462,6 +467,7 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             dynShadows.draw(p.visualShape, model, p.vsx, p.vsy, p.vsz);
         }
         dynShadows.end();
+        GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL);
         // 2) darken every pixel whose count is not zero
         GLES20.glColorMask(true, true, true, true);
         GLES20.glStencilFunc(GLES20.GL_NOTEQUAL, 0, 0xFF);
@@ -501,34 +507,20 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             { 1.25f, 1.25f, 1.25f, 0f, 4.63f, 0f, 4.0f }, // head
     };
 
-    /** The 2013-era animations: walk swing, both arms straight up while jumping or falling, climbing reach. */
-    private void limbMatrix(int i, float[] m) {
+    /** The 2007 animation (Anim2007) on the classic figure, with the physics' sink into the ground and landing tip. */
+    private void limbMatrix(int i, float[] m, boolean scale) {
         Character c = player;
         float[] L = LIMBS[i];
-        float t = SystemClock.uptimeMillis() / 1000f;
-        float swing = (float) Math.sin(c.walkPhase) * 0.75f * c.walkAmount;
-        float idle = (float) Math.sin(t * 1.6f) * 0.05f * (1f - c.walkAmount);
-        float climb = c.climbing ? (float) Math.sin(t * 9f) : 0;
         Matrix.setIdentityM(m, 0);
-        Matrix.translateM(m, 0, c.x, c.y, c.z);
+        Matrix.translateM(m, 0, c.x, c.y + (c.dead ? 0 : c.sinkY), c.z);
         if (c.dead) {
             float[] d = c.debris[i];
             Matrix.translateM(m, 0, d[0], d[1], d[2]);
         }
         Matrix.rotateM(m, 0, (float) Math.toDegrees(c.yaw), 0, 1, 0);
+        if (!c.dead && c.tiltDeg != 0) Matrix.rotateM(m, 0, -c.tiltDeg, 1, 0, 0);
         float angle = 0;
-        if (c.climbing) {
-            if (i == 1) angle = 140f + 30f * climb;
-            if (i == 2) angle = 140f - 30f * climb;
-            if (i == 3) angle = -20f * climb;
-            if (i == 4) angle = 20f * climb;
-        } else {
-            float k = c.dead ? 0 : airBlend, w = 1f - k;
-            if (i == 1) angle = 180f * k + w * (float) Math.toDegrees(swing + idle);
-            if (i == 2) angle = 180f * k + w * (float) Math.toDegrees(-swing - idle);
-            if (i == 3) angle = w * (float) Math.toDegrees(-swing);
-            if (i == 4) angle = w * (float) Math.toDegrees(swing);
-        }
+        if (i >= 1 && i <= 4) angle = (float) Math.toDegrees(anim.angle[i - 1]);
         Matrix.translateM(m, 0, L[3], L[6], L[5]);
         if (c.dead) {
             float tt = c.deathTime;
@@ -538,22 +530,23 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         }
         if (angle != 0) Matrix.rotateM(m, 0, angle, 1, 0, 0);
         Matrix.translateM(m, 0, 0, L[4] - L[6], 0);
-        Matrix.scaleM(m, 0, L[0], L[1], L[2]);
+        if (scale) Matrix.scaleM(m, 0, L[0], L[1], L[2]);
     }
 
     private void drawCharacter() {
         Character c = player;
         GLES20.glUniform1f(uShine, 0.8f);
         for (int i = 0; i < 6; i++) {
-            limbMatrix(i, model);
+            boolean head = i == Character.HEAD;
+            // the body and limbs are bevelled boxes in their real size; the head is scaled from a unit mesh
+            limbMatrix(i, model, head);
             GLES20.glUniformMatrix4fv(uModel, 1, false, model, 0);
             float[] col = c.colors[i];
             GLES20.glUniform4f(uTint, col[0], col[1], col[2], 1f);
-            boolean head = i == Character.HEAD;
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, head ? textures.face : textures.ids[Materials.TEX_SMOOTH]);
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, head ? headVbo : cubeVbo);
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, head ? headVbo : i == Character.TORSO ? torsoBevelVbo : limbBevelVbo);
             WorldMesh.bindAttribs();
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, head ? headVerts : 36);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, head ? headVerts : bevelVerts);
         }
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
         GLES20.glUniformMatrix4fv(uModel, 1, false, ident, 0);
@@ -588,6 +581,89 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
+     * A box of the given size with its edges and corners cut off (a 0.08-stud chamfer), as the old figures'
+     * limbs looked: flat faces, slanted edge strips and corner triangles, each flat-shaded.
+     */
+    private int makeBevelBox(float sx, float sy, float sz) {
+        float b = 0.08f;
+        float[] h = { sx / 2, sy / 2, sz / 2 };
+        ArrayList<float[]> tris = new ArrayList<float[]>(); // 3 points + normal = 12 floats
+        // faces
+        for (int a = 0; a < 3; a++)
+            for (int sg = -1; sg <= 1; sg += 2) {
+                int u = (a + 1) % 3, v = (a + 2) % 3;
+                float[][] q = new float[4][];
+                int[][] su = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+                for (int k = 0; k < 4; k++) {
+                    float[] p = new float[3];
+                    p[a] = sg * h[a]; p[u] = su[k][0] * (h[u] - b); p[v] = su[k][1] * (h[v] - b);
+                    q[k] = p;
+                }
+                float[] nrm = new float[3]; nrm[a] = sg;
+                quad(tris, q, nrm);
+            }
+        // edges: between face (a, sa) and face (c, sc), running along the third axis
+        for (int a = 0; a < 3; a++)
+            for (int c2 = a + 1; c2 < 3; c2++) {
+                int r = 3 - a - c2;
+                for (int sa = -1; sa <= 1; sa += 2)
+                    for (int sc = -1; sc <= 1; sc += 2) {
+                        float[][] q = new float[4][];
+                        for (int k = 0; k < 4; k++) {
+                            float[] p = new float[3];
+                            boolean onA = k < 2;
+                            float along = (k == 0 || k == 3) ? -(h[r] - b) : (h[r] - b);
+                            p[r] = along;
+                            p[a] = onA ? sa * h[a] : sa * (h[a] - b);
+                            p[c2] = onA ? sc * (h[c2] - b) : sc * h[c2];
+                            q[k] = p;
+                        }
+                        float[] nrm = new float[3]; nrm[a] = sa * 0.7071f; nrm[c2] = sc * 0.7071f;
+                        quad(tris, q, nrm);
+                    }
+            }
+        // corners
+        for (int sx2 = -1; sx2 <= 1; sx2 += 2)
+            for (int sy2 = -1; sy2 <= 1; sy2 += 2)
+                for (int sz2 = -1; sz2 <= 1; sz2 += 2) {
+                    float[] sgn = { sx2, sy2, sz2 };
+                    float[][] t = new float[3][];
+                    for (int a = 0; a < 3; a++) {
+                        float[] p = new float[3];
+                        for (int k = 0; k < 3; k++) p[k] = sgn[k] * (k == a ? h[k] : h[k] - b);
+                        t[a] = p;
+                    }
+                    float[] nrm = { sx2 * 0.57735f, sy2 * 0.57735f, sz2 * 0.57735f };
+                    tri(tris, t[0], t[1], t[2], nrm);
+                }
+        bevelVerts = tris.size() * 3;
+        ByteBuffer bb = ByteBuffer.allocateDirect(bevelVerts * WorldMesh.STRIDE).order(ByteOrder.nativeOrder());
+        for (float[] t : tris) {
+            for (int k = 0; k < 3; k++) {
+                bb.putFloat(t[k * 3]).putFloat(t[k * 3 + 1]).putFloat(t[k * 3 + 2]);
+                bb.put((byte) Math.round(t[9] * 127)).put((byte) Math.round(t[10] * 127)).put((byte) Math.round(t[11] * 127)).put((byte) 0);
+                bb.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255);
+                bb.putFloat(0.5f).putFloat(0.5f);
+            }
+        }
+        bb.flip();
+        return upload(bb, bevelVerts);
+    }
+
+    private static void quad(ArrayList<float[]> out, float[][] q, float[] n) {
+        tri(out, q[0], q[1], q[2], n);
+        tri(out, q[0], q[2], q[3], n);
+    }
+
+    /** Adds a triangle wound counter-clockwise when seen from the side its normal points to. */
+    private static void tri(ArrayList<float[]> out, float[] a, float[] b, float[] c, float[] n) {
+        float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        float cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+        if (cx * n[0] + cy * n[1] + cz * n[2] < 0) { float[] t = b; b = c; c = t; }
+        out.add(new float[] { a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], n[0], n[1], n[2] });
+    }
+
+    /**
      * The classic rounded head: an upright cylinder with softly rounded top and bottom rims, in a unit box.
      * The face is projected flat onto the front (-Z) half; elsewhere it samples the texture's plain-skin corner.
      */
@@ -613,7 +689,10 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
             float[] p0 = prof.get(r), p1 = prof.get(r + 1);
             for (int s = 0; s < seg; s++) {
                 double a0 = 2 * Math.PI * s / seg, a1 = 2 * Math.PI * (s + 1) / seg;
-                float[][] q = { headVert(p0, a0), headVert(p0, a1), headVert(p1, a1), headVert(p1, a0) };
+                // the front half (z < 0) gets the face projected flat onto it, the back half plain skin: decided per
+                // quad, so no triangle mixes the two (that smeared a squashed copy of the face onto the sides)
+                boolean front = Math.sin((a0 + a1) / 2) < 0;
+                float[][] q = { headVert(p0, a0, front), headVert(p0, a1, front), headVert(p1, a1, front), headVert(p1, a0, front) };
                 int[] ord = { 0, 2, 1, 0, 3, 2 };
                 for (int k : ord) {
                     float[] v = q[k];
@@ -628,12 +707,12 @@ public final class GameRenderer implements GLSurfaceView.Renderer {
         headVbo = upload(bb, headVerts);
     }
 
-    private static float[] headVert(float[] p, double a) {
+    private static float[] headVert(float[] p, double a, boolean front) {
         float c = (float) Math.cos(a), s = (float) Math.sin(a);
         float x = p[0] * c, z = p[0] * s, y = p[1];
         float nx = p[2] * c, nz = p[2] * s, ny = p[3];
         float u, v;
-        if (z < -0.05f) {
+        if (front) {
             // flat projection of the face onto the front, stretched a little so it wraps the curve
             u = Math.max(0.01f, Math.min(0.99f, 0.5f - x * 1.05f));
             v = Math.max(0.01f, Math.min(0.99f, 0.5f - y * 1.05f));
